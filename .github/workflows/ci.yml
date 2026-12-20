@@ -57,6 +57,6 @@ jobs:
       - name: Install & build Next.js console
         working-directory: frontend
         run: |
-          npm install
+          npm ci
           npm run typecheck
           npm run build

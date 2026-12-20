@@ -6,7 +6,7 @@
 
 `LedgerGuard` is an end-to-end, cross-domain FinTech systems & risk engineering platform combining **OLTP Distributed Backend Engineering (`FastAPI + PostgreSQL 16 + Redis 7`)**, **Fraud & Credit Risk ML (`NetworkX + Calibrated Logistic / HGB Scorecard`)**, and a **Crisp Light-Mode Operations Console (`Next.js 15 + TypeScript + Tailwind v4 + Recharts`)**.
 
-Designed as the architectural counterpart to [`FinPulse-OS`](../FinPulse-OS) (dark-mode OLAP quantitative research terminal), `LedgerGuard` proves transactional integrity, deadlock-free concurrency, cryptographic webhook reliability, and banking-grade credit risk governance.
+Designed as the architectural counterpart to [`FinPulse-OS`](https://github.com/fahrezimahifa-ui/FinPulse-OS) (dark-mode OLAP quantitative research terminal), `LedgerGuard` proves transactional integrity, deadlock-free concurrency, cryptographic webhook reliability, and banking-grade credit risk governance.
 
 > **Deep-Dive Handbook:** Read [**docs/ARCHITECTURE_AND_THEORY.md**](docs/ARCHITECTURE_AND_THEORY.md) for the complete system architecture, 5 Mermaid diagrams, LaTeX math (conservation invariants, Redis Lua sliding window, PageRank, KS, Brier, PSI, Basel `EL = PD × LGD × EAD`), **12 Architecture Decision Records (ADRs)**, and honest limitations. For BI semantic modeling, see [**docs/POWERBI_DAX_RLS_GUIDE.md**](docs/POWERBI_DAX_RLS_GUIDE.md).
 
@@ -55,9 +55,10 @@ flowchart LR
 
 ---
 
-## Verified Metrics *(2026-12-19)*
+## Verified Metrics *(2026-12-20)*
 
-- **Automated Test Suite (`pytest -v`):** **`11/11` passed** (trial balance conservation, idempotency replay & 409 conflict, insufficient-funds guard, 30-way parallel bidirectional concurrency with zero deadlocks, fraud graph detection of all 3 typologies, live ring injection, Basel calibration & monotonic risk scoring, HMAC tamper detection & DLQ replay, sliding-window 429 enforcement, Gold CSV exports).
+- **Automated Test Suite (`pytest -v`):** **`11/11` passed** against both live **PostgreSQL 16 + Redis 7** (CI / Docker) and local SQLite WAL (trial balance conservation, idempotency replay & 409 conflict, insufficient-funds guard, 30-way parallel bidirectional concurrency with zero deadlocks, fraud graph detection of all 3 typologies, live ring injection, Basel calibration & monotonic risk scoring, HMAC tamper detection & DLQ replay, sliding-window 429 enforcement, Gold CSV exports).
+- **Docker `k6` Load Test (`PostgreSQL 16 + Redis 7`, `docker compose --profile loadtest run --rm k6`):** **`999` requests in `20.2 s` (`49.5 req/s`, `p95 = 251.85 ms`)**, **`100.00%` checks (`1001/1001`)**, **`19/19` idempotent replays** (`1× 201`, `19× 200` via `pg_advisory_xact_lock`), **`0` `500` / unique-constraint errors**, post-run audit **`balanced=True`, `delta_cents=0`, `accounts_mismatched=0`**.
 - **Local Concurrency Benchmark (`loadtest/run_local_benchmark.py`):** **`100` concurrent requests** (`80` unique bidirectional swaps + `20` identical-key duplicates) completed in **`2.12 s` (`47.1 req/s`)**, exact duplicate handling (`1× 201`, `19× 200 replay`), `80/80` unique swaps posted, post-run audit **`balanced=True`, `delta_cents=0`, `accounts_mismatched=0`**.
 - **Fraud Graph Snapshot:** `17` non-system accounts, `19` directed edges, `1` 4-hop circular laundering ring, `1` smurfing structuring burst, `1` shared-device mule hub cluster (`$84,905.00` total flagged exposure).
 - **Basel Credit Portfolio (`5,000` loans):** Calibrated Scorecard **`ROC-AUC 0.7993`**, **`PR-AUC 0.4419`**, **`KS 48.55%`**, **`Brier 0.1098`** (vs HGB Challenger `ROC-AUC 0.7721`), **`PSI 0.1630` (`MONITOR`)** (`15.58% -> 22.22%` cohort shift), **`$68.67M` EAD**, **`$3.95M` Expected Loss (`574.6 bps`)**.
