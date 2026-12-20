@@ -1,0 +1,62 @@
+name: LedgerGuard CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: ledgerguard_test
+          POSTGRES_USER: ledgerguard
+          POSTGRES_PASSWORD: ledgerguard_ci_pw
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ledgerguard -d ledgerguard_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt
+      - name: Run pytest against live PostgreSQL 16 + Redis 7
+        working-directory: backend
+        env:
+          LEDGERGUARD_TEST_DATABASE_URL: postgresql+asyncpg://ledgerguard:ledgerguard_ci_pw@localhost:5432/ledgerguard_test
+          LEDGERGUARD_REDIS_URL: redis://localhost:6379/0
+        run: python -m pytest -v
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install & build Next.js console
+        working-directory: frontend
+        run: |
+          npm install
+          npm run typecheck
+          npm run build

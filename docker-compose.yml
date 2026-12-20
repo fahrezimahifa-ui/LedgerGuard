@@ -1,0 +1,81 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ledgerguard-postgres
+    environment:
+      POSTGRES_DB: ledgerguard
+      POSTGRES_USER: ledgerguard
+      POSTGRES_PASSWORD: ledgerguard_dev_pw
+    ports:
+      - "5433:5432"
+    volumes:
+      - ledgerguard_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ledgerguard -d ledgerguard"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: ledgerguard-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6380:6379"
+    volumes:
+      - ledgerguard_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: ledgerguard-backend
+    ports:
+      - "8001:8000"
+    environment:
+      LEDGERGUARD_DATABASE_URL: postgresql+asyncpg://ledgerguard:ledgerguard_dev_pw@postgres:5432/ledgerguard
+      LEDGERGUARD_REDIS_URL: redis://redis:6379/0
+      LEDGERGUARD_RATE_LIMIT_REQUESTS: "600"
+      LEDGERGUARD_RATE_LIMIT_WINDOW_SEC: "60"
+      LEDGERGUARD_CORS_ORIGINS: http://localhost:3001,http://127.0.0.1:3001
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8001
+    container_name: ledgerguard-frontend
+    ports:
+      - "3001:3000"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  k6:
+    image: grafana/k6:0.54.0
+    profiles: ["loadtest"]
+    depends_on:
+      - backend
+    volumes:
+      - ./loadtest:/scripts:ro
+    command: ["run", "/scripts/k6_ledger_concurrency.js"]
+    environment:
+      API_URL: http://backend:8000
+
+volumes:
+  ledgerguard_pg_data:
+  ledgerguard_redis_data:
