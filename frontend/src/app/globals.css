@@ -1,59 +1,70 @@
 @import "tailwindcss";
 
 :root {
-  /* Tier 1 + 2: 60% Porcelain Surfaces */
-  --bg-canvas: #F6F7F9;
+  /* Crisp Porcelain Surface Ladder (Orbelo / FinTrack Light) */
+  --bg-canvas: #F4F5F7;
+  --bg-sidebar: #F8F9FB;
   --bg-surface: #FFFFFF;
-  --bg-subtle: #F0F2F5;
-  --bg-hover: #E9EDF2;
+  --bg-well: #F5F6F8;
+  --bg-hover: #ECEEF2;
+  --bg-code: #0B0E14;
 
-  /* 30% Ink & Hairlines */
+  /* Ink & Hairline Borders */
   --text-primary: #0F172A;
   --text-secondary: #475569;
   --text-muted: #64748B;
-  --border-subtle: rgba(15, 23, 42, 0.08);
-  --border-strong: rgba(15, 23, 42, 0.16);
+  --border-subtle: rgba(15, 23, 42, 0.07);
+  --border-strong: rgba(15, 23, 42, 0.14);
 
-  /* 10% Disciplined Accent: Treasury Cobalt */
-  --accent-solid: #1D4ED8;
-  --accent-hover: #1E40AF;
-  --accent-soft: #EFF6FF;
-  --accent-border: rgba(29, 78, 216, 0.22);
+  /* Primary Monochrome Action & Disciplined Treasury Cobalt */
+  --ink-action: #0F172A;
+  --ink-action-hover: #1E293B;
+  --accent-cobalt: #2563EB;
+  --accent-cobalt-deep: #1D4ED8;
+  --accent-cobalt-soft: #EFF6FF;
+  --accent-cobalt-border: rgba(37, 99, 235, 0.22);
 
-  /* Semantic Risk Signals */
+  /* Semantic Status Signals (always paired with icon or pattern) */
   --status-ok: #047857;
   --status-ok-bg: #ECFDF5;
-  --status-ok-border: rgba(4, 120, 87, 0.20);
+  --status-ok-border: rgba(4, 120, 87, 0.18);
 
   --status-warn: #B45309;
   --status-warn-bg: #FFFBEB;
-  --status-warn-border: rgba(180, 83, 9, 0.22);
+  --status-warn-border: rgba(180, 83, 9, 0.20);
 
   --status-danger: #BE123C;
   --status-danger-bg: #FFF1F2;
-  --status-danger-border: rgba(190, 18, 60, 0.22);
+  --status-danger-border: rgba(190, 18, 60, 0.18);
 
-  /* Physical Light Elevation */
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 14px rgba(15, 23, 42, 0.03);
-  --shadow-elevated: 0 1px 3px rgba(15, 23, 42, 0.06), 0 10px 28px rgba(15, 23, 42, 0.06);
+  /* Soft Natural Light Elevation */
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.03), 0 4px 12px rgba(15, 23, 42, 0.025);
+  --shadow-nav-pill: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 1px rgba(15, 23, 42, 0.03);
+  --shadow-hero: 0 4px 20px rgba(37, 99, 235, 0.16), 0 1px 3px rgba(15, 23, 42, 0.06);
 
-  /* Radii */
-  --radius-card: 12px;
+  /* Concentric Corner Radius Scale (Rules 1-4) */
+  --radius-card: 16px;
+  --radius-well: 10px;
   --radius-control: 8px;
-  --radius-pill: 9999px;
+  --radius-tag: 6px;
+
+  /* Calm-Product Motion Budget */
+  --motion-fast: 140ms;
+  --motion-base: 190ms;
+  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 @theme inline {
-  --font-sans: var(--font-inter), system-ui, sans-serif;
-  --font-display: var(--font-jakarta), system-ui, sans-serif;
+  --font-sans: var(--font-inter), system-ui, -apple-system, sans-serif;
   --font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
   --color-canvas: var(--bg-canvas);
+  --color-sidebar: var(--bg-sidebar);
   --color-surface: var(--bg-surface);
-  --color-subtle: var(--bg-subtle);
+  --color-well: var(--bg-well);
   --color-primary: var(--text-primary);
   --color-secondary: var(--text-secondary);
   --color-muted: var(--text-muted);
-  --color-accent: var(--accent-solid);
+  --color-accent: var(--accent-cobalt);
 }
 
 html,
@@ -66,16 +77,11 @@ body {
   overflow-x: hidden;
 }
 
-.font-display {
-  font-family: var(--font-jakarta), system-ui, sans-serif;
-  letter-spacing: -0.025em;
-  text-wrap: balance;
-}
-
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
+/* Primary Floating Bento Card */
 .card-surface {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
@@ -83,48 +89,82 @@ body {
   box-shadow: var(--shadow-card);
 }
 
+/* Luminous Orbelo Treasury Focal Hero Card */
+.hero-cobalt-card {
+  background:
+    radial-gradient(120% 100% at 10% 0%, rgba(147, 197, 253, 0.34) 0%, rgba(59, 130, 246, 0) 56%),
+    linear-gradient(145deg, #4F8FF6 0%, #2F6FE8 52%, #2157CF 100%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-hero);
+  color: #FFFFFF;
+}
+
+/* Concentric Inner Well (zero heavy border) */
+.inner-well {
+  background-color: var(--bg-well);
+  border-radius: var(--radius-well);
+}
+
+/* Primary Monochrome Action CTA (Orbelo ink button) */
 .btn-primary {
-  background-color: var(--accent-solid);
-  color: #ffffff;
+  background-color: var(--ink-action);
+  color: #FFFFFF;
   border-radius: var(--radius-control);
-  transition: background-color 140ms ease, opacity 140ms ease;
+  border: 1px solid transparent;
+  cursor: pointer;
 }
 
 .btn-primary:hover:not(:disabled) {
-  background-color: var(--accent-hover);
+  background-color: var(--ink-action-hover);
 }
 
 .btn-primary:disabled {
-  opacity: 0.6;
+  opacity: 0.55;
   cursor: not-allowed;
 }
 
+/* Clean Secondary Surface Button */
 .btn-secondary {
   background-color: var(--bg-surface);
   color: var(--text-primary);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-control);
-  transition: background-color 140ms ease, border-color 140ms ease;
+  cursor: pointer;
 }
 
 .btn-secondary:hover:not(:disabled) {
-  background-color: var(--bg-subtle);
+  background-color: var(--bg-well);
+  border-color: rgba(15, 23, 42, 0.22);
 }
 
 .btn-secondary:disabled {
-  opacity: 0.6;
+  opacity: 0.55;
   cursor: not-allowed;
 }
 
+/* Soft Rectangular Status Tag (Rule 3: not universal pills) */
+.status-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: var(--radius-tag);
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
 :focus-visible {
-  outline: 2px solid var(--accent-solid);
+  outline: 2px solid var(--ink-action);
   outline-offset: 2px;
 }
 
-/* Custom subtle scrollbars for ledger tables */
+/* Refined Subtle Scrollbars */
 .table-scroll::-webkit-scrollbar {
-  height: 7px;
-  width: 7px;
+  height: 6px;
+  width: 6px;
 }
 
 .table-scroll::-webkit-scrollbar-track {
@@ -136,7 +176,94 @@ body {
   border-radius: 9999px;
 }
 
-/* Skeleton shimmer respecting reduced motion */
+/* Custom Range Input (Monochrome Ink) */
+input[type="range"].ink-slider {
+  accent-color: #0F172A;
+  height: 4px;
+  cursor: pointer;
+}
+
+/* Calm-Product Motion (strictly gated) */
+@media (prefers-reduced-motion: no-preference) {
+  .view-enter {
+    animation: fade-rise var(--motion-base) var(--motion-ease) both;
+  }
+
+  .panel-enter {
+    animation: fade-rise 160ms var(--motion-ease) both;
+  }
+
+  .drawer-enter {
+    animation: slide-in-left 185ms var(--motion-ease) both;
+  }
+
+  .backdrop-enter {
+    animation: fade-in 150ms ease both;
+  }
+
+  .btn-primary,
+  .btn-secondary,
+  .tap-press {
+    transition:
+      transform var(--motion-fast) var(--motion-ease),
+      background-color var(--motion-fast) var(--motion-ease),
+      border-color var(--motion-fast) var(--motion-ease),
+      color var(--motion-fast) var(--motion-ease),
+      box-shadow var(--motion-fast) var(--motion-ease);
+  }
+
+  .btn-primary:active:not(:disabled),
+  .btn-secondary:active:not(:disabled),
+  .tap-press:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  .skeleton {
+    background: linear-gradient(90deg, #ECEEF2 25%, #E2E5EB 50%, #ECEEF2 75%);
+    background-size: 200% 100%;
+    animation: shimmer 1.35s ease-in-out infinite;
+    border-radius: var(--radius-card);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    background-color: #ECEEF2;
+    border-radius: var(--radius-card);
+  }
+}
+
+@keyframes fade-rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes slide-in-left {
+  from {
+    opacity: 0.4;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
 @keyframes shimmer {
   0% {
     background-position: -200% 0;
@@ -146,21 +273,9 @@ body {
   }
 }
 
-.skeleton {
-  background: linear-gradient(90deg, #eff1f5 25%, #e5e8ee 50%, #eff1f5 75%);
-  background-size: 200% 100%;
-  animation: shimmer 1.35s ease-in-out infinite;
-  border-radius: 8px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .skeleton {
-    animation: none;
-  }
-  *,
-  *::before,
-  *::after {
-    transition-duration: 0.01ms !important;
-    animation-duration: 0.01ms !important;
+@media (max-width: 767px) {
+  :root {
+    --motion-fast: 110ms;
+    --motion-base: 155ms;
   }
 }

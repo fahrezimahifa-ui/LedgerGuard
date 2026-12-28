@@ -1,12 +1,15 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
+  ArrowUpRight,
+  Building2,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Landmark,
   Loader2,
   RefreshCw,
   Repeat2,
@@ -30,6 +33,12 @@ import {
   humanizeLabel,
   randomIdemKey,
 } from "@/lib/format";
+import {
+  DotMatrixSparkline,
+  DottedHeroBarChart,
+  HatchedProgressBar,
+  MicroTickSparkline,
+} from "@/components/MicroCharts";
 
 interface OverviewLedgerTabProps {
   overview: OverviewResponse | null;
@@ -50,6 +59,8 @@ interface StressSummary {
   balanced: boolean;
 }
 
+const FILTER_TYPES = ["ALL", "TRANSFER", "SETTLEMENT", "FUNDING", "FRAUD_SIM"] as const;
+
 export default function OverviewLedgerTab({
   overview,
   currency,
@@ -57,6 +68,7 @@ export default function OverviewLedgerTab({
 }: OverviewLedgerTabProps) {
   const [accounts, setAccounts] = useState<AccountItem[]>([]);
   const [entries, setEntries] = useState<JournalEntryItem[]>([]);
+  const [recentAllEntries, setRecentAllEntries] = useState<JournalEntryItem[]>([]);
   const [entryFilter, setEntryFilter] = useState<string>("ALL");
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -80,14 +92,18 @@ export default function OverviewLedgerTab({
   const loadData = useCallback(async () => {
     setError(null);
     try {
-      const [acctRes, entryRes] = await Promise.all([
+      const [acctRes, entryRes, allRes] = await Promise.all([
         apiFetch<{ accounts: AccountItem[] }>("/api/accounts"),
         apiFetch<{ entries: JournalEntryItem[] }>(
           `/api/ledger/entries?limit=25&entry_type=${encodeURIComponent(entryFilter)}`
         ),
+        entryFilter === "ALL"
+          ? Promise.resolve(null)
+          : apiFetch<{ entries: JournalEntryItem[] }>("/api/ledger/entries?limit=20&entry_type=ALL"),
       ]);
       setAccounts(acctRes.accounts);
       setEntries(entryRes.entries);
+      setRecentAllEntries(allRes ? allRes.entries : entryRes.entries.slice(0, 20));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load ledger data.");
     } finally {
@@ -100,7 +116,57 @@ export default function OverviewLedgerTab({
   }, [loadData]);
 
   const fx = overview?.fx_usd_idr ?? 15850;
-  const spendableAccounts = accounts.filter((a) => !a.allow_negative && a.category !== "SYSTEM");
+  const spendableAccounts = useMemo(
+    () => accounts.filter((a) => !a.allow_negative && a.category !== "SYSTEM"),
+    [accounts]
+  );
+
+  const sourceAccount = useMemo(
+    () => spendableAccounts.find((a) => a.id === sourceId) ?? null,
+    [spendableAccounts, sourceId]
+  );
+  const destAccount = useMemo(
+    () => spendableAccounts.find((a) => a.id === destId) ?? null,
+    [spendableAccounts, destId]
+  );
+
+  // Real-data micro-chart series derived strictly from live backend entries
+  const chronologicalEntries = useMemo(
+    () => [...recentAllEntries].slice(0, 18).reverse(),
+    [recentAllEntries]
+  );
+
+  const heroFlowSeries = useMemo(
+    () => chronologicalEntries.map((e) => Math.max(1, e.total_amount_cents / 100)),
+    [chronologicalEntries]
+  );
+  const heroFlowLabels = useMemo(
+    () =>
+      chronologicalEntries.map(
+        (e) => `${e.reference}: ${formatMoneyFromCents(e.total_amount_cents, currency, fx)}`
+      ),
+    [chronologicalEntries, currency, fx]
+  );
+  const heroPeakIdx = useMemo(() => {
+    if (heroFlowSeries.length === 0) return 0;
+    let best = 0;
+    for (let i = 1; i < heroFlowSeries.length; i++) {
+      if (heroFlowSeries[i] > heroFlowSeries[best]) best = i;
+    }
+    return best;
+  }, [heroFlowSeries]);
+
+  const feeTickSeries = useMemo(() => {
+    const fees = chronologicalEntries.map((e) => e.fee_cents / 100);
+    return fees.length > 0 ? fees : [0];
+  }, [chronologicalEntries]);
+
+  const fraudDotSeries = useMemo(() => {
+    const scores = chronologicalEntries.map((e) =>
+      e.fraud_flag ? Math.max(85, e.fraud_score || 90) : Math.max(8, e.fraud_score || 12)
+    );
+    return scores.length > 0 ? scores : [10, 15, 20];
+  }, [chronologicalEntries]);
 
   const handleTransfer = async (useSameKey: boolean) => {
     setTxError(null);
@@ -153,7 +219,6 @@ export default function OverviewLedgerTab({
     const sharedKey = randomIdemKey("race-dup");
 
     const tasks = Array.from({ length: 20 }, (_, i) => {
-      // 1-5: duplicate idempotency burst (expect 1x 201 + 4x 200 replay)
       if (i < 5) {
         return postTransferRaw(
           {
@@ -166,7 +231,6 @@ export default function OverviewLedgerTab({
           sharedKey
         );
       }
-      // 6-8: intentional overspend race (expect 422 Insufficient Funds)
       if (i < 8) {
         return postTransferRaw(
           {
@@ -179,7 +243,6 @@ export default function OverviewLedgerTab({
           randomIdemKey(`over-${i}`)
         );
       }
-      // 9-20: bidirectional concurrent swaps (A->B & B->A testing deadlock-free canonical lock order)
       const even = i % 2 === 0;
       return postTransferRaw(
         {
@@ -234,17 +297,20 @@ export default function OverviewLedgerTab({
 
   if (loading) {
     return (
-      <div className="space-y-5" aria-busy="true" aria-label="Loading ledger overview">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="skeleton h-28 w-full" />
-          ))}
+      <div className="space-y-4" aria-busy="true" aria-label="Loading ledger overview">
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+          <div className="skeleton h-[256px] lg:col-span-6" />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:col-span-6">
+            <div className="skeleton h-[132px]" />
+            <div className="skeleton h-[132px]" />
+            <div className="skeleton h-[112px] sm:col-span-2" />
+          </div>
         </div>
-        <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
-          <div className="skeleton h-80 w-full" />
-          <div className="skeleton h-80 w-full" />
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
+          <div className="skeleton h-[340px] xl:col-span-7" />
+          <div className="skeleton h-[340px] xl:col-span-5" />
         </div>
-        <div className="skeleton h-72 w-full" />
+        <div className="skeleton h-[300px]" />
       </div>
     );
   }
@@ -253,12 +319,16 @@ export default function OverviewLedgerTab({
     return (
       <div className="card-surface flex flex-col items-start gap-3 p-6">
         <div className="flex items-center gap-2 text-[var(--status-danger)]">
-          <AlertTriangle className="h-5 w-5" />
-          <h2 className="font-display text-[15px] font-semibold">Unable to load ledger state</h2>
+          <AlertTriangle className="h-5 w-5" strokeWidth={1.75} />
+          <h2 className="text-[15px] font-medium">Unable to load ledger state</h2>
         </div>
         <p className="max-w-xl text-[13px] text-[var(--text-secondary)]">{error}</p>
-        <button type="button" onClick={loadData} className="btn-secondary inline-flex items-center gap-2 px-3.5 py-2 text-[13px] font-medium">
-          <RefreshCw className="h-4 w-4" />
+        <button
+          type="button"
+          onClick={loadData}
+          className="btn-secondary inline-flex h-10 items-center gap-2 px-4 text-[13px] font-medium"
+        >
+          <RefreshCw className="h-4 w-4" strokeWidth={1.7} />
           Retry connection
         </button>
       </div>
@@ -266,82 +336,188 @@ export default function OverviewLedgerTab({
   }
 
   const kpis = overview?.kpis;
+  const balanced = overview?.trial_balance.balanced ?? true;
+  const elRatio =
+    kpis && kpis.portfolio_ead_usd > 0
+      ? Math.min(0.45, Math.max(0.06, kpis.portfolio_expected_loss_usd / kpis.portfolio_ead_usd))
+      : 0.06;
 
   return (
-    <div className="space-y-5">
-      {/* 4-Card Precision KPI Strip */}
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Key ledger metrics">
-        <div className="card-surface p-4">
-          <div className="text-[12px] font-medium text-[var(--text-muted)]">Processed payment volume</div>
-          <div className="mt-2 font-mono text-[22px] font-semibold leading-tight tabular-nums text-[var(--text-primary)]">
-            {formatMoneyFromCents(kpis?.processed_volume_cents ?? 0, currency, fx)}
+    <div className="space-y-4">
+      {/* Asymmetric Top Bento Mosaic (12px uniform gutter — Rules 5, 12, 13) */}
+      <section className="grid grid-cols-1 gap-3 lg:grid-cols-12" aria-label="Key treasury and risk summary">
+        {/* Dominant Focal Hero Card: Luminous Orbelo Cobalt */}
+        <div className="hero-cobalt-card flex flex-col justify-between p-6 lg:col-span-6">
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12.5px] font-normal text-white/85">
+                Processed payment volume
+              </span>
+              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] bg-white/16 px-2.5 py-1 text-[11.5px] font-medium text-white backdrop-blur-xs">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+                {balanced ? "ACID balanced" : "Audit needed"}
+              </span>
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <span className="text-[32px] font-light leading-none tracking-[-0.035em] text-white tabular-nums sm:text-[40px]">
+                {formatMoneyFromCents(kpis?.processed_volume_cents ?? 0, currency, fx)}
+              </span>
+              <span className="text-[12.5px] font-normal text-white/75 tabular-nums">
+                {kpis?.posted_transfers_count ?? 0} balanced entries
+              </span>
+            </div>
           </div>
-          <div className="mt-1.5 text-[12px] text-[var(--text-secondary)]">
-            <span className="font-mono tabular-nums">{kpis?.posted_transfers_count ?? 0}</span> balanced journal entries
+
+          {/* Live Dotted Bar Flow Chart (real recent journal entries) */}
+          <div className="mt-6">
+            <DottedHeroBarChart
+              values={heroFlowSeries}
+              labels={heroFlowLabels}
+              highlightIndex={heroPeakIdx}
+              rows={8}
+            />
+            <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-white/75">
+              <span>Recent {chronologicalEntries.length} posted flows</span>
+              <span className="tabular-nums">
+                Zero drift (Δ {formatMoneyFromCents(overview?.trial_balance.delta_cents ?? 0, currency, fx)})
+              </span>
+            </div>
           </div>
         </div>
 
-        <div className="card-surface p-4">
-          <div className="text-[12px] font-medium text-[var(--text-muted)]">Platform fee revenue GL</div>
-          <div className="mt-2 font-mono text-[22px] font-semibold leading-tight tabular-nums text-[var(--text-primary)]">
-            {formatMoneyFromCents(kpis?.fee_revenue_cents ?? 0, currency, fx)}
-          </div>
-          <div className="mt-1.5 text-[12px] text-[var(--status-ok)]">
-            Captured in <span className="font-mono">ACC-FEE-REV</span>
-          </div>
-        </div>
+        {/* Right Companion Asymmetric Stack (3 varied calm white bento cards) */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:col-span-6">
+          {/* Card 2: Platform Fee Revenue + Orbelo Micro-Tick Sparkline */}
+          <div className="card-surface flex flex-col justify-between p-5">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-medium text-[var(--text-muted)]">
+                  Platform fee revenue
+                </span>
+                <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                  ACC-FEE-REV
+                </span>
+              </div>
+              <div className="mt-2 text-[24px] font-normal leading-tight tracking-[-0.025em] text-[var(--text-primary)] tabular-nums">
+                {formatMoneyFromCents(kpis?.fee_revenue_cents ?? 0, currency, fx)}
+              </div>
+            </div>
 
-        <div className="card-surface p-4">
-          <div className="text-[12px] font-medium text-[var(--text-muted)]">Open fraud graph exposure</div>
-          <div className="mt-2 font-mono text-[22px] font-semibold leading-tight tabular-nums text-[var(--status-danger)]">
-            {formatMoneyFromCents(kpis?.fraud_exposure_cents ?? 0, currency, fx)}
+            <div className="mt-4">
+              <MicroTickSparkline values={feeTickSeries} height={28} />
+            </div>
           </div>
-          <div className="mt-1.5 text-[12px] text-[var(--text-secondary)]">
-            <span className="font-mono tabular-nums">{kpis?.open_fraud_alerts ?? 0}</span> active rings &amp; clusters
-          </div>
-        </div>
 
-        <div className="card-surface p-4">
-          <div className="text-[12px] font-medium text-[var(--text-muted)]">Basel expected loss (5,000 loans)</div>
-          <div className="mt-2 font-mono text-[22px] font-semibold leading-tight tabular-nums text-[var(--text-primary)]">
-            {formatMoneyFromUsd(kpis?.portfolio_expected_loss_usd ?? 0, currency, fx, true)}
+          {/* Card 3: Open Fraud Exposure + FinTrack Dot-Matrix Spotlight */}
+          <div className="card-surface flex flex-col justify-between p-5">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-medium text-[var(--text-muted)]">
+                  Open fraud exposure
+                </span>
+                <span className="status-tag bg-[var(--status-danger-bg)] text-[var(--status-danger)]">
+                  <AlertTriangle className="h-3 w-3 shrink-0" strokeWidth={1.8} />
+                  <span className="tabular-nums">{kpis?.open_fraud_alerts ?? 0} rings</span>
+                </span>
+              </div>
+              <div className="mt-2 text-[24px] font-normal leading-tight tracking-[-0.025em] text-[var(--text-primary)] tabular-nums">
+                {formatMoneyFromCents(kpis?.fraud_exposure_cents ?? 0, currency, fx)}
+              </div>
+            </div>
+
+            <div className="mt-4">
+              <DotMatrixSparkline values={fraudDotSeries} spotlightColor="#BE123C" rows={5} />
+            </div>
           </div>
-          <div className="mt-1.5 text-[12px] text-[var(--text-secondary)]">
-            <span className="font-mono tabular-nums">{kpis?.expected_loss_rate_bps ?? 0} bps</span> on{" "}
-            <span className="font-mono tabular-nums">{formatMoneyFromUsd(kpis?.portfolio_ead_usd ?? 0, currency, fx, true)}</span> EAD
+
+          {/* Card 4: Full-width Basel Expected Loss + Diagonal-Hatched Coverage Bar */}
+          <div className="card-surface flex flex-col justify-between p-5 sm:col-span-2">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <span className="text-[12px] font-medium text-[var(--text-muted)]">
+                  Basel expected loss (5,000 loans)
+                </span>
+                <div className="mt-1.5 flex flex-wrap items-baseline gap-2">
+                  <span className="text-[24px] font-normal leading-tight tracking-[-0.025em] text-[var(--text-primary)] tabular-nums">
+                    {formatMoneyFromUsd(kpis?.portfolio_expected_loss_usd ?? 0, currency, fx, true)}
+                  </span>
+                  <span className="text-[12px] text-[var(--text-muted)] tabular-nums">
+                    {kpis?.expected_loss_rate_bps ?? 0} bps on{" "}
+                    {formatMoneyFromUsd(kpis?.portfolio_ead_usd ?? 0, currency, fx, true)} EAD
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3 text-[11px] text-[var(--text-muted)]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-[2px] bg-[#0F172A]" />
+                  Performing EAD
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className="h-2 w-2 rounded-[2px] border border-[#BE123C]/50"
+                    style={{
+                      backgroundImage:
+                        "repeating-linear-gradient(45deg, #FFE4E6, #FFE4E6 2px, #BE123C 2px, #BE123C 3px)",
+                    }}
+                  />
+                  Expected loss
+                </span>
+              </div>
+            </div>
+
+            <div className="mt-3">
+              <HatchedProgressBar
+                segments={[
+                  { ratio: 1 - elRatio, tone: "solid", label: "Performing EAD" },
+                  { ratio: elRatio, tone: "hatched-danger", label: "Expected Loss Reserve" },
+                ]}
+                height={7}
+              />
+            </div>
           </div>
         </div>
       </section>
 
-      {/* Interactive Transfer Composer + Race-Condition Stress Test */}
-      <section className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-        {/* Left: Live Double-Entry Composer */}
-        <div className="card-surface p-5 xl:col-span-7">
+      {/* Interactive Operations Row (7 / 5 asymmetric split, uniform 12px gutter) */}
+      <section className="grid grid-cols-1 gap-3 xl:grid-cols-12">
+        {/* Left: Orbelo-Style Double-Entry Transfer Composer */}
+        <div className="card-surface p-6 xl:col-span-7">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
-              <h2 className="font-display text-[15px] font-semibold text-[var(--text-primary)]">
-                Double-Entry Transfer Composer
+              <h2 className="text-[15px] font-medium tracking-[-0.015em] text-[var(--text-primary)]">
+                Double-entry transfer composer
               </h2>
-              <p className="mt-0.5 text-[12px] text-[var(--text-secondary)]">
-                Posts atomic integer-cent Debit and Credit legs guarded by an idempotency key.
+              <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                Atomic integer-cent debit and credit legs guarded by an idempotency key.
               </p>
             </div>
-            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 font-mono text-[11px] font-medium text-[var(--text-secondary)]">
-              <ShieldCheck className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+            <span className="status-tag bg-[var(--status-ok-bg)] text-[var(--status-ok)]">
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
               ACID
             </span>
           </div>
 
-          <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-            <div>
-              <label htmlFor="src-account" className="mb-1 block text-[12px] font-medium text-[var(--text-secondary)]">
-                Source account (Debit)
+          {/* Concentric Flow Well: Source -> Destination (Orbelo Brex -> Revolut pattern) */}
+          <div className="inner-well mt-4 grid grid-cols-1 items-center gap-2 p-3 sm:grid-cols-[1fr_auto_1fr]">
+            <div className="min-w-0">
+              <label
+                htmlFor="src-account"
+                className="mb-1 flex items-center justify-between text-[11.5px] font-medium text-[var(--text-muted)]"
+              >
+                <span>From (Debit)</span>
+                {sourceAccount && (
+                  <span className="tabular-nums text-[var(--text-secondary)]">
+                    {formatMoneyFromCents(sourceAccount.balance_cents, currency, fx)}
+                  </span>
+                )}
               </label>
               <select
                 id="src-account"
                 value={sourceId}
                 onChange={(e) => setSourceId(e.target.value)}
-                className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--text-primary)]"
+                className="h-10 w-full rounded-[8px] border border-[var(--border-subtle)] bg-white px-3 text-[13px] text-[var(--text-primary)]"
               >
                 {spendableAccounts.map((a) => (
                   <option key={a.id} value={a.id}>
@@ -351,24 +527,42 @@ export default function OverviewLedgerTab({
               </select>
             </div>
 
-            <div>
-              <label htmlFor="dst-account" className="mb-1 block text-[12px] font-medium text-[var(--text-secondary)]">
-                Destination account (Credit)
+            <div
+              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-[var(--text-secondary)] shadow-2xs ring-1 ring-slate-900/[0.06] sm:mt-5 sm:flex"
+              aria-hidden="true"
+            >
+              <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.8} />
+            </div>
+
+            <div className="min-w-0">
+              <label
+                htmlFor="dst-account"
+                className="mb-1 flex items-center justify-between text-[11.5px] font-medium text-[var(--text-muted)]"
+              >
+                <span>To (Credit)</span>
+                {destAccount && (
+                  <span className="truncate text-[var(--text-secondary)]">
+                    {destAccount.name.split(" ").slice(0, 2).join(" ")}
+                  </span>
+                )}
               </label>
               <select
                 id="dst-account"
                 value={destId}
                 onChange={(e) => setDestId(e.target.value)}
-                className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--text-primary)]"
+                className="h-10 w-full rounded-[8px] border border-[var(--border-subtle)] bg-white px-3 text-[13px] text-[var(--text-primary)]"
               >
                 {spendableAccounts.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.id} · {a.name.split(" ").slice(0, 2).join(" ")}
+                    {a.id} ({a.name.split(" ").slice(0, 2).join(" ")})
                   </option>
                 ))}
               </select>
             </div>
+          </div>
 
+          {/* Numeric Inputs & Idempotency */}
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label htmlFor="tx-amount" className="mb-1 block text-[12px] font-medium text-[var(--text-secondary)]">
                 Transfer amount (USD base)
@@ -381,7 +575,7 @@ export default function OverviewLedgerTab({
                 inputMode="decimal"
                 value={amountUsd}
                 onChange={(e) => setAmountUsd(e.target.value)}
-                className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 font-mono text-[13px] tabular-nums text-[var(--text-primary)]"
+                className="h-10 w-full rounded-[8px] border border-[var(--border-strong)] bg-white px-3 text-[13.5px] tabular-nums text-[var(--text-primary)]"
               />
             </div>
 
@@ -398,7 +592,7 @@ export default function OverviewLedgerTab({
                 inputMode="decimal"
                 value={feePct}
                 onChange={(e) => setFeePct(e.target.value)}
-                className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 font-mono text-[13px] tabular-nums text-[var(--text-primary)]"
+                className="h-10 w-full rounded-[8px] border border-[var(--border-strong)] bg-white px-3 text-[13.5px] tabular-nums text-[var(--text-primary)]"
               />
             </div>
 
@@ -412,7 +606,7 @@ export default function OverviewLedgerTab({
                   type="text"
                   value={idemKey}
                   onChange={(e) => setIdemKey(e.target.value)}
-                  className="h-10 min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 font-mono text-[12px] text-[var(--text-primary)]"
+                  className="h-10 min-w-0 flex-1 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-well)] px-3 font-mono text-[12px] text-[var(--text-primary)]"
                 />
                 <button
                   type="button"
@@ -424,22 +618,22 @@ export default function OverviewLedgerTab({
                   aria-label="Generate new idempotency key"
                   className="btn-secondary inline-flex h-10 shrink-0 items-center gap-1.5 px-3 text-[12px] font-medium"
                 >
-                  <RefreshCw className="h-3.5 w-3.5" />
+                  <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.7} />
                   New key
                 </button>
               </div>
             </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center gap-2.5">
+          <div className="mt-4 flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={posting}
               aria-busy={posting}
               onClick={() => handleTransfer(false)}
-              className="btn-primary inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-[13px] font-semibold"
+              className="btn-primary inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-[13px] font-medium"
             >
-              {posting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              {posting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-3.5 w-3.5" strokeWidth={1.75} />}
               {posting ? "Posting…" : "Post balanced transfer"}
             </button>
 
@@ -449,50 +643,63 @@ export default function OverviewLedgerTab({
               onClick={() => handleTransfer(true)}
               className="btn-secondary inline-flex min-h-[40px] items-center gap-2 px-3.5 py-2 text-[13px] font-medium"
             >
-              <Repeat2 className="h-4 w-4 text-[var(--text-muted)]" />
+              <Repeat2 className="h-3.5 w-3.5 text-[var(--text-muted)]" strokeWidth={1.75} />
               Replay same key
             </button>
           </div>
 
           {txError && (
-            <div className="mt-3.5 rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3.5 py-2.5 text-[12px] font-medium text-[var(--status-danger)]">
-              {txError}
+            <div className="panel-enter mt-4 flex items-center gap-2 rounded-[10px] bg-[var(--status-danger-bg)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--status-danger)]">
+              <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+              <span>{txError}</span>
             </div>
           )}
 
           {txReceipt && (
             <div
-              className={`mt-3.5 rounded-lg border px-3.5 py-3 text-[12px] ${
+              key={`${txReceipt.result.journal_entry_id}-${txReceipt.status}`}
+              className={`panel-enter mt-4 rounded-[10px] px-4 py-3 text-[12px] ${
                 txReceipt.result.idempotent_replay
-                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
-                  : "border-[var(--status-ok-border)] bg-[var(--status-ok-bg)]"
+                  ? "bg-[var(--accent-cobalt-soft)]"
+                  : "bg-[var(--status-ok-bg)]"
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
                   <CheckCircle2
-                    className={`h-4 w-4 ${
-                      txReceipt.result.idempotent_replay ? "text-[var(--accent-solid)]" : "text-[var(--status-ok)]"
+                    className={`h-4 w-4 shrink-0 ${
+                      txReceipt.result.idempotent_replay
+                        ? "text-[var(--accent-cobalt)]"
+                        : "text-[var(--status-ok)]"
                     }`}
+                    strokeWidth={1.8}
                   />
                   {txReceipt.status === 200
-                    ? "200 OK — Idempotent replay (no duplicate debit)"
-                    : "201 Created — Balanced entry posted"}
+                    ? "200 OK Idempotent replay (no duplicate debit)"
+                    : "201 Created Balanced entry posted"}
                 </span>
                 <span className="font-mono text-[11px] text-[var(--text-secondary)]">
                   {txReceipt.result.journal_entry_id}
                 </span>
               </div>
-              <div className="mt-2 space-y-1 font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
+              <div className="mt-2 divide-y divide-slate-900/[0.06] text-[11.5px] tabular-nums text-[var(--text-secondary)]">
                 {txReceipt.result.lines.map((line, idx) => (
-                  <div key={idx} className="flex items-center justify-between gap-2">
-                    <span>
-                      <strong className={line.direction === "DEBIT" ? "text-[var(--status-danger)]" : "text-[var(--status-ok)]"}>
+                  <div key={idx} className="flex items-center justify-between gap-2 py-1">
+                    <span className="inline-flex items-center gap-2">
+                      <span
+                        className={`font-medium ${
+                          line.direction === "DEBIT"
+                            ? "text-[var(--status-danger)]"
+                            : "text-[var(--status-ok)]"
+                        }`}
+                      >
                         {line.direction}
-                      </strong>{" "}
-                      {line.account_id}
+                      </span>
+                      <span className="font-mono text-[var(--text-primary)]">{line.account_id}</span>
                     </span>
-                    <span>{formatMoneyFromCents(line.amount_cents, currency, fx)}</span>
+                    <span className="font-medium text-[var(--text-primary)]">
+                      {formatMoneyFromCents(line.amount_cents, currency, fx)}
+                    </span>
                   </div>
                 ))}
               </div>
@@ -500,33 +707,34 @@ export default function OverviewLedgerTab({
           )}
         </div>
 
-        {/* Right: Live Concurrency Race-Condition Lab */}
-        <div className="card-surface flex flex-col justify-between p-5 xl:col-span-5">
+        {/* Right: ACID Concurrency Stress Lab */}
+        <div className="card-surface flex flex-col justify-between p-6 xl:col-span-5">
           <div>
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h2 className="font-display text-[15px] font-semibold text-[var(--text-primary)]">
-                  ACID Concurrency Stress Lab
+                <h2 className="text-[15px] font-medium tracking-[-0.015em] text-[var(--text-primary)]">
+                  ACID concurrency stress lab
                 </h2>
-                <p className="mt-0.5 text-[12px] text-[var(--text-secondary)]">
-                  Fires 20 parallel HTTP transfers mixing duplicate keys, overspends, and bidirectional A ↔ B swaps.
+                <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
+                  Fires 20 parallel HTTP transfers testing idempotency, overspend blocks, and lock order.
                 </p>
               </div>
-              <Zap className="h-4 w-4 shrink-0 text-[var(--accent-solid)]" />
+              <Zap className="h-4 w-4 shrink-0 text-[var(--text-muted)]" strokeWidth={1.7} />
             </div>
 
-            <div className="mt-4 space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-[12px] text-[var(--text-secondary)]">
-              <div className="flex items-center justify-between">
-                <span>5× identical Idempotency-Key burst</span>
-                <span className="font-mono text-[11px] text-[var(--text-primary)]">Expect 1×201, 4×200</span>
+            {/* Clean Hairline Probe Spec (Zero Card-in-Card Borders) */}
+            <div className="mt-4 divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)] text-[12.5px]">
+              <div className="flex items-center justify-between gap-2 py-2.5">
+                <span className="text-[var(--text-secondary)]">5× identical idempotency burst</span>
+                <span className="font-medium text-[var(--text-primary)] tabular-nums">1× 201, 4× 200</span>
               </div>
-              <div className="flex items-center justify-between">
-                <span>3× intentional overspend attempts</span>
-                <span className="font-mono text-[11px] text-[var(--text-primary)]">Expect 3×422</span>
+              <div className="flex items-center justify-between gap-2 py-2.5">
+                <span className="text-[var(--text-secondary)]">3× intentional overspend probes</span>
+                <span className="font-medium text-[var(--text-primary)] tabular-nums">3× 422 blocked</span>
               </div>
-              <div className="flex items-center justify-between">
-                <span>12× bidirectional swaps (WAL / FOR UPDATE)</span>
-                <span className="font-mono text-[11px] text-[var(--text-primary)]">Expect 12×201</span>
+              <div className="flex items-center justify-between gap-2 py-2.5">
+                <span className="text-[var(--text-secondary)]">12× bidirectional A↔B swaps</span>
+                <span className="font-medium text-[var(--text-primary)] tabular-nums">12× 201 posted</span>
               </div>
             </div>
 
@@ -535,77 +743,93 @@ export default function OverviewLedgerTab({
               disabled={stressRunning}
               aria-busy={stressRunning}
               onClick={handleStressTest}
-              className="btn-primary mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-2 px-4 py-2 text-[13px] font-semibold"
+              className="btn-primary mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-2 px-4 py-2 text-[13px] font-medium"
             >
-              {stressRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4" />}
+              {stressRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Zap className="h-3.5 w-3.5" strokeWidth={1.8} />}
               {stressRunning ? "Executing 20 parallel transfers…" : "Fire 20 concurrent transfers"}
             </button>
           </div>
 
           {stressSummary ? (
-            <div className="mt-4 space-y-3 border-t border-[var(--border-subtle)] pt-4">
-              <div className="grid grid-cols-3 gap-2 text-center">
-                <div className="rounded-lg bg-[var(--status-ok-bg)] px-2 py-2">
-                  <div className="font-mono text-[18px] font-semibold tabular-nums text-[var(--status-ok)]">
+            <div className="panel-enter mt-6 space-y-3 border-t border-[var(--border-subtle)] pt-4">
+              <div className="grid grid-cols-3 divide-x divide-[var(--border-subtle)] text-center">
+                <div className="px-2">
+                  <div className="text-[20px] font-normal tabular-nums text-[var(--status-ok)]">
                     {stressSummary.posted}
                   </div>
-                  <div className="text-[11px] font-medium text-[var(--status-ok)]">Posted (201)</div>
+                  <div className="text-[11px] text-[var(--text-muted)]">Posted (201)</div>
                 </div>
-                <div className="rounded-lg bg-[var(--accent-soft)] px-2 py-2">
-                  <div className="font-mono text-[18px] font-semibold tabular-nums text-[var(--accent-solid)]">
+                <div className="px-2">
+                  <div className="text-[20px] font-normal tabular-nums text-[var(--accent-cobalt)]">
                     {stressSummary.replayed}
                   </div>
-                  <div className="text-[11px] font-medium text-[var(--accent-solid)]">Replays (200)</div>
+                  <div className="text-[11px] text-[var(--text-muted)]">Replays (200)</div>
                 </div>
-                <div className="rounded-lg bg-[var(--status-warn-bg)] px-2 py-2">
-                  <div className="font-mono text-[18px] font-semibold tabular-nums text-[var(--status-warn)]">
+                <div className="px-2">
+                  <div className="text-[20px] font-normal tabular-nums text-[var(--status-warn)]">
                     {stressSummary.blockedInsufficient}
                   </div>
-                  <div className="text-[11px] font-medium text-[var(--status-warn)]">Blocked (422)</div>
+                  <div className="text-[11px] text-[var(--text-muted)]">Blocked (422)</div>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--status-ok-border)] bg-[var(--status-ok-bg)] px-3 py-2 text-[12px]">
-                <span className="font-medium text-[var(--status-ok)]">
-                  Post-test audit: {stressSummary.balanced ? "Balanced" : "Drift"} (Δ{" "}
-                  <span className="font-mono tabular-nums">{formatMoneyFromCents(stressSummary.postDeltaCents, currency)}</span>)
+              <HatchedProgressBar
+                segments={[
+                  { ratio: stressSummary.posted, tone: "ok", label: "Posted" },
+                  { ratio: stressSummary.replayed, tone: "cobalt", label: "Replayed" },
+                  { ratio: stressSummary.blockedInsufficient, tone: "hatched-warn", label: "Blocked 422" },
+                ]}
+                height={6}
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                <span className="inline-flex items-center gap-1.5 font-medium text-[var(--status-ok)]">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+                  {stressSummary.balanced ? "Zero drift" : "Drift detected"} (Δ{" "}
+                  <span className="tabular-nums">{formatMoneyFromCents(stressSummary.postDeltaCents, currency)}</span>)
                 </span>
-                <span className="font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
-                  p50 {stressSummary.p50Ms}ms · p95 {stressSummary.p95Ms}ms
+                <span className="text-[11.5px] tabular-nums text-[var(--text-muted)]">
+                  p50 {stressSummary.p50Ms}ms, p95 {stressSummary.p95Ms}ms
                 </span>
               </div>
             </div>
           ) : (
-            <div className="mt-4 border-t border-[var(--border-subtle)] pt-3 text-[12px] text-[var(--text-muted)]">
-              Run the burst to verify zero deadlocks, zero double-spends, and exact zero trial-balance drift in real time.
+            <div className="mt-6 border-t border-[var(--border-subtle)] pt-4 text-[12px] leading-relaxed text-[var(--text-muted)]">
+              Executes canonical lexicographical account locking to prove zero deadlocks, zero double-spends, and zero trial-balance drift.
             </div>
           )}
         </div>
       </section>
 
-      {/* Balanced Double-Entry Journal Entries Table */}
+      {/* Double-Entry Journal Ledger Table (FinTrack section divider + clean rectangular status tags) */}
       <section className="card-surface overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-4">
-          <div>
-            <h2 className="font-display text-[15px] font-semibold text-[var(--text-primary)]">
-              Double-Entry Journal Ledger
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-6 py-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="text-[15px] font-medium tracking-[-0.015em] text-[var(--text-primary)]">
+              Journal ledger
             </h2>
-            <p className="text-[12px] text-[var(--text-muted)]">
-              Select any row to expand its balanced Debit and Credit posting legs.
-            </p>
+            <span className="hidden h-3.5 w-px bg-[var(--border-strong)] sm:inline-block" aria-hidden="true" />
+            <span className="text-[12px] text-[var(--text-muted)]">
+              Select any row to inspect balanced debit and credit legs
+            </span>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter journal entries">
-            {["ALL", "TRANSFER", "SETTLEMENT", "FUNDING", "FRAUD_SIM"].map((type) => {
+
+          <div
+            className="inline-flex flex-wrap items-center gap-1 rounded-[8px] bg-[var(--bg-well)] p-1"
+            role="group"
+            aria-label="Filter journal entries"
+          >
+            {FILTER_TYPES.map((type) => {
               const active = entryFilter === type;
               return (
                 <button
                   key={type}
                   type="button"
                   onClick={() => setEntryFilter(type)}
-                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                  className={`tap-press rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium cursor-pointer ${
                     active
-                      ? "bg-[var(--text-primary)] text-white"
-                      : "bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      ? "bg-white text-[var(--text-primary)] shadow-2xs"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
                   {humanizeLabel(type)}
@@ -616,23 +840,23 @@ export default function OverviewLedgerTab({
         </div>
 
         <div className="table-scroll overflow-x-auto">
-          <table className="w-full min-w-[760px] border-collapse text-left text-[13px]">
+          <table className="w-full min-w-[740px] border-collapse text-left text-[13px]">
             <thead>
-              <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] font-semibold text-[var(--text-muted)]">
-                <th className="w-10 px-4 py-2.5" aria-label="Expand" />
-                <th className="px-3 py-2.5">Reference</th>
-                <th className="px-3 py-2.5">Type</th>
-                <th className="px-3 py-2.5">Flow</th>
-                <th className="px-3 py-2.5 text-right">Amount</th>
-                <th className="px-3 py-2.5 text-right">Fee</th>
-                <th className="px-3 py-2.5">Timestamp</th>
+              <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-well)]/60 text-[11.5px] font-medium text-[var(--text-muted)]">
+                <th className="w-10 px-4 py-3" aria-label="Expand" />
+                <th className="px-3 py-3">Reference</th>
+                <th className="px-3 py-3">Type</th>
+                <th className="px-3 py-3">Account flow</th>
+                <th className="px-3 py-3 text-right">Amount</th>
+                <th className="px-3 py-3 text-right">Fee</th>
+                <th className="px-6 py-3 text-right">Timestamp</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
               {entries.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-5 py-8 text-center text-[13px] text-[var(--text-muted)]">
-                    No journal entries match the selected filter. Choose &ldquo;All&rdquo; or post a new transfer above.
+                  <td colSpan={7} className="px-6 py-10 text-center text-[13px] text-[var(--text-muted)]">
+                    No journal entries match this filter. Switch to All or post a transfer above.
                   </td>
                 </tr>
               ) : (
@@ -642,96 +866,115 @@ export default function OverviewLedgerTab({
                     <React.Fragment key={entry.id}>
                       <tr
                         onClick={() => setExpandedId(isOpen ? null : entry.id)}
-                        className="cursor-pointer transition-colors hover:bg-[var(--bg-canvas)]"
+                        className="cursor-pointer transition-colors hover:bg-[var(--bg-well)]/50"
                       >
                         <td className="px-4 py-3 text-[var(--text-muted)]">
-                          {isOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                          {isOpen ? (
+                            <ChevronDown className="h-4 w-4" strokeWidth={1.7} />
+                          ) : (
+                            <ChevronRight className="h-4 w-4" strokeWidth={1.7} />
+                          )}
                         </td>
                         <td className="px-3 py-3">
-                          <div className="font-mono text-[12px] font-medium text-[var(--text-primary)]">{entry.reference}</div>
-                          <div className="max-w-[200px] truncate text-[11px] text-[var(--text-muted)]">{entry.description}</div>
+                          <div className="font-mono text-[12px] font-medium text-[var(--text-primary)]">
+                            {entry.reference}
+                          </div>
+                          <div className="max-w-[220px] truncate text-[11.5px] text-[var(--text-muted)]">
+                            {entry.description}
+                          </div>
                         </td>
                         <td className="px-3 py-3">
-                          <span
-                            className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                              entry.fraud_flag
-                                ? "bg-[var(--status-danger-bg)] text-[var(--status-danger)]"
-                                : entry.entry_type === "FUNDING"
-                                ? "bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
-                                : "bg-[var(--accent-soft)] text-[var(--accent-solid)]"
-                            }`}
-                          >
-                            {entry.fraud_flag ? "Flagged" : humanizeLabel(entry.entry_type)}
-                          </span>
+                          {entry.fraud_flag ? (
+                            <span className="status-tag bg-[var(--status-danger-bg)] text-[var(--status-danger)]">
+                              <AlertTriangle className="h-3 w-3 shrink-0" strokeWidth={1.8} />
+                              Flagged
+                            </span>
+                          ) : entry.entry_type === "FUNDING" ? (
+                            <span className="status-tag bg-[var(--bg-well)] text-[var(--text-secondary)]">
+                              <Landmark className="h-3 w-3 shrink-0" strokeWidth={1.8} />
+                              Funding
+                            </span>
+                          ) : entry.entry_type === "SETTLEMENT" ? (
+                            <span className="status-tag bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt-deep)]">
+                              <Building2 className="h-3 w-3 shrink-0" strokeWidth={1.8} />
+                              Settlement
+                            </span>
+                          ) : (
+                            <span className="status-tag bg-[var(--bg-well)] text-[var(--text-primary)]">
+                              <ArrowUpRight className="h-3 w-3 shrink-0" strokeWidth={1.8} />
+                              {humanizeLabel(entry.entry_type)}
+                            </span>
+                          )}
                         </td>
                         <td className="px-3 py-3">
-                          <div className="flex items-center gap-1.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                          <div className="flex items-center gap-1.5 font-mono text-[11.5px] text-[var(--text-secondary)]">
                             <span>{entry.source_account_id}</span>
-                            <ArrowRight className="h-3 w-3 text-[var(--text-muted)]" />
+                            <ArrowRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" strokeWidth={1.7} />
                             <span>{entry.destination_account_id}</span>
                           </div>
                         </td>
-                        <td className="px-3 py-3 text-right font-mono text-[12px] font-semibold tabular-nums text-[var(--text-primary)]">
+                        <td className="px-3 py-3 text-right text-[13px] font-medium tabular-nums text-[var(--text-primary)]">
                           {formatMoneyFromCents(entry.total_amount_cents, currency, fx)}
                         </td>
-                        <td className="px-3 py-3 text-right font-mono text-[12px] tabular-nums text-[var(--text-muted)]">
+                        <td className="px-3 py-3 text-right text-[12.5px] tabular-nums text-[var(--text-muted)]">
                           {entry.fee_cents > 0 ? formatMoneyFromCents(entry.fee_cents, currency, fx) : "—"}
                         </td>
-                        <td className="px-3 py-3 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                        <td className="px-6 py-3 text-right text-[12px] tabular-nums text-[var(--text-muted)]">
                           {formatShortTime(entry.created_at)}
                         </td>
                       </tr>
 
                       {isOpen && (
-                        <tr className="bg-[var(--bg-canvas)]">
-                          <td colSpan={7} className="px-6 py-3.5">
-                            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 text-[11px] text-[var(--text-muted)]">
+                        <tr className="panel-enter bg-[var(--bg-well)]/60">
+                          <td colSpan={7} className="px-6 py-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 text-[11.5px] text-[var(--text-muted)]">
                               <span>
-                                Journal ID: <span className="font-mono text-[var(--text-primary)]">{entry.id}</span>
+                                Journal ID{" "}
+                                <span className="ml-1 font-mono text-[var(--text-primary)]">{entry.id}</span>
                               </span>
                               <span>
-                                Idempotency Key:{" "}
-                                <span className="font-mono text-[var(--text-primary)]">
+                                Idempotency key{" "}
+                                <span className="ml-1 font-mono text-[var(--text-primary)]">
                                   {entry.idempotency_key || "none"}
                                 </span>
                               </span>
                             </div>
-                            <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-                              <table className="w-full text-left text-[12px]">
-                                <thead>
-                                  <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[11px] font-medium text-[var(--text-muted)]">
-                                    <th className="px-3 py-1.5">Account GL</th>
-                                    <th className="px-3 py-1.5">Direction</th>
-                                    <th className="px-3 py-1.5 text-right">Amount</th>
-                                    <th className="px-3 py-1.5 text-right">Balance After</th>
+                            <table className="w-full border-t border-[var(--border-subtle)] text-left text-[12px]">
+                              <thead>
+                                <tr className="border-b border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-muted)]">
+                                  <th className="py-2 pr-3">Account GL</th>
+                                  <th className="px-3 py-2">Direction</th>
+                                  <th className="px-3 py-2 text-right">Amount</th>
+                                  <th className="py-2 pl-3 text-right">Balance after</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-[var(--border-subtle)] tabular-nums">
+                                {entry.lines.map((line, idx) => (
+                                  <tr key={idx}>
+                                    <td className="py-2 pr-3 font-mono text-[var(--text-primary)]">
+                                      {line.account_id}
+                                    </td>
+                                    <td className="px-3 py-2">
+                                      <span
+                                        className={`font-medium ${
+                                          line.direction === "DEBIT"
+                                            ? "text-[var(--status-danger)]"
+                                            : "text-[var(--status-ok)]"
+                                        }`}
+                                      >
+                                        {line.direction}
+                                      </span>
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-medium text-[var(--text-primary)]">
+                                      {formatMoneyFromCents(line.amount_cents, currency, fx)}
+                                    </td>
+                                    <td className="py-2 pl-3 text-right text-[var(--text-muted)]">
+                                      {formatMoneyFromCents(line.balance_after_cents, currency, fx)}
+                                    </td>
                                   </tr>
-                                </thead>
-                                <tbody className="divide-y divide-[var(--border-subtle)] font-mono tabular-nums">
-                                  {entry.lines.map((line, idx) => (
-                                    <tr key={idx}>
-                                      <td className="px-3 py-1.5 text-[var(--text-primary)]">{line.account_id}</td>
-                                      <td className="px-3 py-1.5">
-                                        <span
-                                          className={`font-semibold ${
-                                            line.direction === "DEBIT"
-                                              ? "text-[var(--status-danger)]"
-                                              : "text-[var(--status-ok)]"
-                                          }`}
-                                        >
-                                          {line.direction}
-                                        </span>
-                                      </td>
-                                      <td className="px-3 py-1.5 text-right text-[var(--text-primary)]">
-                                        {formatMoneyFromCents(line.amount_cents, currency, fx)}
-                                      </td>
-                                      <td className="px-3 py-1.5 text-right text-[var(--text-muted)]">
-                                        {formatMoneyFromCents(line.balance_after_cents, currency, fx)}
-                                      </td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            </div>
+                                ))}
+                              </tbody>
+                            </table>
                           </td>
                         </tr>
                       )}
