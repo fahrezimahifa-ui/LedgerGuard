@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -57,8 +57,10 @@ export default function WebhooksOpsTab({ onRefreshAll }: WebhooksOpsTabProps) {
   const [verifyEndpointId, setVerifyEndpointId] = useState<string>("");
   const [verifyPayload, setVerifyPayload] = useState<string>("");
   const [verifySig, setVerifySig] = useState<string>("");
+  const [allowStale, setAllowStale] = useState<boolean>(false);
   const [verifyResult, setVerifyResult] = useState<{ valid: boolean; reason: string } | null>(null);
   const [verifying, setVerifying] = useState(false);
+  const seededVerifierRef = useRef(false);
 
   // Rate limit burst state
   const [bursting, setBursting] = useState(false);
@@ -73,7 +75,8 @@ export default function WebhooksOpsTab({ onRefreshAll }: WebhooksOpsTabProps) {
       ]);
       setEndpoints(epRes.endpoints);
       setDeliveries(delRes.deliveries);
-      if (delRes.deliveries.length > 0 && !verifyPayload) {
+      if (delRes.deliveries.length > 0 && !seededVerifierRef.current) {
+        seededVerifierRef.current = true;
         const first = delRes.deliveries[0];
         setVerifyEndpointId(first.endpoint_id);
         setVerifyPayload(first.payload_json);
@@ -84,7 +87,7 @@ export default function WebhooksOpsTab({ onRefreshAll }: WebhooksOpsTabProps) {
     } finally {
       setLoading(false);
     }
-  }, [verifyPayload]);
+  }, []);
 
   useEffect(() => {
     loadData();
@@ -139,6 +142,7 @@ export default function WebhooksOpsTab({ onRefreshAll }: WebhooksOpsTabProps) {
           endpoint_id: verifyEndpointId,
           payload_json: verifyPayload,
           signature_header: verifySig,
+          allow_stale: allowStale,
         }),
       });
       setVerifyResult(res);
@@ -538,6 +542,19 @@ export default function WebhooksOpsTab({ onRefreshAll }: WebhooksOpsTabProps) {
                 className="h-10 w-full rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-well)] px-3 font-mono text-[11.5px] text-[var(--text-primary)]"
               />
             </div>
+
+            <label className="flex cursor-pointer items-center gap-2 text-[12px] text-[var(--text-secondary)]">
+              <input
+                type="checkbox"
+                checked={allowStale}
+                onChange={(e) => {
+                  setAllowStale(e.target.checked);
+                  setVerifyResult(null);
+                }}
+                className="h-3.5 w-3.5 accent-[#2563EB]"
+              />
+              Ignore 5-minute replay window (for historical seeded payloads)
+            </label>
 
             {verifyResult && (
               <div

@@ -90,6 +90,7 @@ export default function OverviewLedgerTab({
   const [feePct, setFeePct] = useState<string>("0.8");
   const [description, setDescription] = useState<string>("Merchant payout batch");
   const [idemKey, setIdemKey] = useState<string>(() => randomIdemKey("pay"));
+  const [lastPostedKey, setLastPostedKey] = useState<string | null>(null);
   const [posting, setPosting] = useState<boolean>(false);
   const [txReceipt, setTxReceipt] = useState<{ status: number; result: TransferResult } | null>(null);
   const [txError, setTxError] = useState<string | null>(null);
@@ -189,7 +190,7 @@ export default function OverviewLedgerTab({
       setTxError("Source and destination accounts must differ.");
       return;
     }
-    const activeKey = useSameKey ? idemKey : idemKey;
+    const activeKey = useSameKey ? (lastPostedKey ?? idemKey) : idemKey;
     const amountCents = Math.round(parsedAmt * 100);
     const feeCents = Math.round(amountCents * (Math.max(0, parsedFeePct) / 100));
 
@@ -212,6 +213,10 @@ export default function OverviewLedgerTab({
         setTxReceipt(null);
       } else {
         setTxReceipt({ status: resp.status, result: resp.data as TransferResult });
+        setLastPostedKey(activeKey);
+        if (!useSameKey && resp.status === 201) {
+          setIdemKey(randomIdemKey("pay"));
+        }
         await Promise.all([loadData(), onRefreshAll()]);
       }
     } catch (e) {
@@ -308,15 +313,15 @@ export default function OverviewLedgerTab({
     return (
       <div className="space-y-4" aria-busy="true" aria-label="Loading ledger overview">
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-          <div className="skeleton h-[256px] lg:col-span-6" />
+          <div className="skeleton h-[268px] sm:h-[256px] lg:col-span-6" />
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:col-span-6">
             <div className="skeleton h-[132px]" />
             <div className="skeleton h-[132px]" />
-            <div className="skeleton h-[112px] sm:col-span-2" />
+            <div className="skeleton h-[126px] sm:h-[112px] sm:col-span-2" />
           </div>
         </div>
         <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
-          <div className="skeleton h-[340px] xl:col-span-7" />
+          <div className="skeleton h-[498px] sm:h-[420px] xl:col-span-7" />
           <div className="skeleton h-[340px] xl:col-span-5" />
         </div>
         <div className="skeleton h-[300px]" />
@@ -618,6 +623,21 @@ export default function OverviewLedgerTab({
             </div>
 
             <div className="sm:col-span-2">
+              <label htmlFor="tx-desc" className="mb-1 block text-[12px] font-medium text-[var(--text-secondary)]">
+                Transfer description
+              </label>
+              <input
+                id="tx-desc"
+                type="text"
+                maxLength={256}
+                placeholder="Invoice reference or settlement note"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                className="h-10 w-full rounded-[8px] border border-[var(--border-subtle)] bg-white px-3 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
               <label htmlFor="tx-idem" className="mb-1 block text-[12px] font-medium text-[var(--text-secondary)]">
                 Idempotency-Key header
               </label>
@@ -660,12 +680,13 @@ export default function OverviewLedgerTab({
 
             <button
               type="button"
-              disabled={posting}
+              disabled={posting || !lastPostedKey}
+              title={lastPostedKey ? `Replay ${lastPostedKey}` : "Post a transfer first to test idempotent replay"}
               onClick={() => handleTransfer(true)}
-              className="btn-secondary inline-flex min-h-[40px] items-center gap-2 px-3.5 py-2 text-[13px] font-medium"
+              className="btn-secondary inline-flex min-h-[40px] items-center gap-2 px-3.5 py-2 text-[13px] font-medium disabled:opacity-45"
             >
               <Repeat2 className="h-3.5 w-3.5 text-[var(--text-muted)]" strokeWidth={1.75} />
-              Replay same key
+              Replay last key
             </button>
           </div>
 

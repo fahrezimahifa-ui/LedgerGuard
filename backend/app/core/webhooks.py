@@ -31,7 +31,7 @@ def verify_signature(
     payload_json: str,
     signature_header: str,
     secret: str,
-    tolerance_sec: int = 3600 * 24 * 365,
+    tolerance_sec: int = 300,
 ) -> dict[str, Any]:
     parts: dict[str, str] = {}
     for token in signature_header.split(","):

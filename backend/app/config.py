@@ -30,6 +30,7 @@ class Settings(BaseSettings):
 
     # Production hardening toggles
     disable_docs: bool = False
+    trust_proxy_headers: bool = False
 
     # Rate limits
     rate_limit_requests: int = 120

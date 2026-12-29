@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.core.ledger import TREASURY_ACCOUNT_ID, post_transfer
 from app.core.webhooks import sign_payload
 from app.db.models import Account, BorrowerLoan, WebhookDelivery, WebhookEndpoint
-from app.risk.credit_pd import get_credit_engine
+from app.risk.credit_pd import build_seed_borrower_records
 from app.risk.fraud_graph import analyze_fraud_graph
 
 
@@ -263,32 +263,13 @@ async def seed_database_if_empty(session: AsyncSession) -> None:
         ]
     )
 
-    # 9. Seed representative BorrowerLoan sample (top 250 scored borrowers from the 5,000 portfolio)
-    engine = get_credit_engine()
-    sample_df = engine.portfolio_df.head(250)
+    # 9. Seed representative BorrowerLoan sample (top 250 scored borrowers from baked portfolio)
     loan_rows = [
         BorrowerLoan(
-            id=str(r["id"]),
-            borrower_code=str(r["borrower_code"]),
-            segment=str(r["segment"]),
-            country=str(r["country"]),
-            cohort=str(r["cohort"]),
-            annual_income_usd=float(r["annual_income_usd"]),
-            loan_amount_usd=float(r["loan_amount_usd"]),
-            dti_ratio=float(r["dti_ratio"]),
-            credit_utilization=float(r["credit_utilization"]),
-            credit_history_months=int(r["credit_history_months"]),
-            delinquencies_24m=int(r["delinquencies_24m"]),
-            chargeback_rate_bps=float(r["chargeback_rate_bps"]),
-            pd_score=float(r["pd_score"]),
-            lgd_rate=float(r["lgd_rate"]),
-            ead_usd=float(r["ead_usd"]),
-            expected_loss_usd=float(r["expected_loss_usd"]),
-            risk_grade=str(r["risk_grade"]),
-            defaulted=bool(r["defaulted"]),
+            **rec,
             created_at=now,
         )
-        for _, r in sample_df.iterrows()
+        for rec in build_seed_borrower_records(250)
     ]
     session.add_all(loan_rows)
     await session.commit()

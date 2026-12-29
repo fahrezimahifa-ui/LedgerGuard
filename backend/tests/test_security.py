@@ -58,3 +58,23 @@ def test_csv_formula_neutralization() -> None:
     assert csv_safe_cell("+1+1") == "'+1+1"
     assert csv_safe_cell("-42.50") == "-42.50"
     assert csv_safe_cell("normal text") == "normal text"
+
+
+def test_extract_client_ip_ignores_spoofed_xff_by_default() -> None:
+    from types import SimpleNamespace
+    from app.core.security import extract_client_ip
+
+    fake_req = SimpleNamespace(
+        headers={"x-forwarded-for": "1.2.3.4", "x-real-ip": "5.6.7.8"},
+        client=SimpleNamespace(host="198.51.100.22"),
+    )
+    assert extract_client_ip(fake_req) == "198.51.100.22"
+
+
+@pytest.mark.asyncio
+async def test_get_fraud_graph_is_strictly_read_only(test_client: AsyncClient) -> None:
+    r1 = await test_client.get("/api/fraud/graph")
+    assert r1.status_code == 200
+    r2 = await test_client.get("/api/fraud/graph")
+    assert r2.status_code == 200
+    assert r1.json()["summary"]["open_alerts_count"] == r2.json()["summary"]["open_alerts_count"]

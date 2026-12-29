@@ -23,6 +23,17 @@ TREASURY_ACCOUNT_ID = "ACC-TREASURY"
 # cleanly without `database is locked`, while PostgreSQL relies on row-level FOR UPDATE.
 _sqlite_write_lock = asyncio.Lock()
 
+# Write-versioned cache for `/api/health` so health probes do not scan all ledger lines.
+_tb_cache: dict[str, Any] | None = None
+_tb_cache_version: int = 0
+_ledger_write_version: int = 0
+
+
+def invalidate_trial_balance_cache() -> None:
+    global _ledger_write_version, _tb_cache
+    _ledger_write_version += 1
+    _tb_cache = None
+
 
 @dataclass
 class TransferResult:
@@ -251,6 +262,7 @@ async def _execute_transfer_tx(
         )
 
     await session.commit()
+    invalidate_trial_balance_cache()
     return result
 
 
@@ -331,7 +343,11 @@ async def post_transfer(
                 raise
 
 
-async def verify_trial_balance(session: AsyncSession) -> dict[str, Any]:
+async def verify_trial_balance(session: AsyncSession, use_cache: bool = False) -> dict[str, Any]:
+    global _tb_cache, _tb_cache_version
+    if use_cache and _tb_cache is not None and _tb_cache_version == _ledger_write_version:
+        return _tb_cache
+
     direction_stmt = select(
         LedgerLine.direction,
         func.coalesce(func.sum(LedgerLine.amount_cents), 0),
@@ -363,6 +379,9 @@ async def verify_trial_balance(session: AsyncSession) -> dict[str, Any]:
         val = int(amt)
         derived_map[acc_id] = derived_map.get(acc_id, 0) + (val if direction == "CREDIT" else -val)
 
+    # Bank-ledger liability/wallet sign convention:
+    # - DEBIT reduces balance (credits minus debits = materialized balance)
+    # - Contra/system accounts ACC-TREASURY & ACC-SETTLEMENT permit negative balances via allow_negative=True
     mismatches: list[dict[str, Any]] = []
     for acc in accounts:
         derived = derived_map.get(acc.id, 0)
@@ -377,7 +396,7 @@ async def verify_trial_balance(session: AsyncSession) -> dict[str, Any]:
             )
 
     delta_cents = total_debits - total_credits
-    return {
+    result = {
         "balanced": delta_cents == 0 and len(mismatches) == 0,
         "total_debits_cents": total_debits,
         "total_credits_cents": total_credits,
@@ -388,3 +407,6 @@ async def verify_trial_balance(session: AsyncSession) -> dict[str, Any]:
         "line_count": line_count,
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }
+    _tb_cache = result
+    _tb_cache_version = _ledger_write_version
+    return result

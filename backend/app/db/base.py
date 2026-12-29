@@ -54,6 +54,12 @@ def init_engine(database_url: str | None = None) -> tuple[AsyncEngine, async_ses
     _engine = create_async_engine(url, **kwargs)
     if url.startswith("sqlite"):
         _configure_sqlite_pragmas(_engine.sync_engine)
+        if ":memory:" not in url:
+            try:
+                with _engine.sync_engine.connect() as sync_conn:
+                    sync_conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+            except Exception:
+                pass
 
     _session_factory = async_sessionmaker(
         bind=_engine,
@@ -89,6 +95,12 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 async def dispose_engine() -> None:
     global _engine, _session_factory
     if _engine is not None:
+        if str(_engine.url).startswith("sqlite") and ":memory:" not in str(_engine.url):
+            try:
+                async with _engine.begin() as conn:
+                    await conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+            except Exception:
+                pass
         await _engine.dispose()
     _engine = None
     _session_factory = None

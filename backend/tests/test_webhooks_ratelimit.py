@@ -9,7 +9,7 @@ async def test_webhook_hmac_verify_and_dlq_replay_flow(test_client: AsyncClient)
     deliveries = (await test_client.get("/api/webhooks/deliveries")).json()["deliveries"]
     dlq_item = next(d for d in deliveries if d["status"] == "DLQ")
 
-    # 1. Original signature MUST verify valid
+    # 1a. Original freshly seeded signature verifies valid under strict 300s replay window
     v_ok = (
         await test_client.post(
             "/api/webhooks/verify-signature",
@@ -22,6 +22,13 @@ async def test_webhook_hmac_verify_and_dlq_replay_flow(test_client: AsyncClient)
     ).json()
     assert v_ok["valid"] is True
 
+    # 1b. Historical timestamp older than 300s MUST be rejected by strict replay guard
+    from app.core.webhooks import sign_payload, verify_signature
+    import time as _time
+    stale_sig, _ = sign_payload(dlq_item["payload_json"], "test_secret", timestamp=int(_time.time()) - 900)
+    assert verify_signature(dlq_item["payload_json"], stale_sig, "test_secret")["valid"] is False
+    assert verify_signature(dlq_item["payload_json"], stale_sig, "test_secret", tolerance_sec=0)["valid"] is True
+
     # 2. Tampering 1 character MUST fail HMAC verification
     tampered_payload = dlq_item["payload_json"].replace("CIRCULAR_RING", "CIRCULAR_RINF")
     v_bad = (
@@ -31,12 +38,13 @@ async def test_webhook_hmac_verify_and_dlq_replay_flow(test_client: AsyncClient)
                 "endpoint_id": dlq_item["endpoint_id"],
                 "payload_json": tampered_payload,
                 "signature_header": dlq_item["signature_header"],
+                "allow_stale": True,
             },
         )
     ).json()
     assert v_bad["valid"] is False
 
-    # 3. Recover downstream endpoint to OK and replay DLQ item -> must become DELIVERED
+    # 3. Recover downstream endpoint to OK and replay DLQ item -> must become DELIVERED with fresh 300s signature
     patch = await test_client.patch(
         f"/api/webhooks/endpoints/{dlq_item['endpoint_id']}",
         json={"simulated_mode": "OK"},
@@ -46,6 +54,19 @@ async def test_webhook_hmac_verify_and_dlq_replay_flow(test_client: AsyncClient)
     replayed = (await test_client.post(f"/api/webhooks/deliveries/{dlq_item['id']}/replay")).json()
     assert replayed["status"] == "DELIVERED"
     assert replayed["last_http_status"] == 200
+
+    # Freshly replayed signature passes strict 300s replay protection!
+    v_fresh = (
+        await test_client.post(
+            "/api/webhooks/verify-signature",
+            json={
+                "endpoint_id": dlq_item["endpoint_id"],
+                "payload_json": dlq_item["payload_json"],
+                "signature_header": replayed["signature_header"],
+            },
+        )
+    ).json()
+    assert v_fresh["valid"] is True
 
 
 @pytest.mark.asyncio

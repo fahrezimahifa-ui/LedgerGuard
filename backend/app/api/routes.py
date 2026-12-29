@@ -58,7 +58,7 @@ async def _enforce_rate_limit(request: Request, bucket: str, limit: int, window_
 @router.get("/health")
 async def health_check(session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     settings = get_settings()
-    tb = await verify_trial_balance(session)
+    tb = await verify_trial_balance(session, use_cache=True)
     acct_count = int((await session.execute(select(func.count(Account.id)))).scalar() or 0)
     entry_count = int((await session.execute(select(func.count(JournalEntry.id)))).scalar() or 0)
     credit_engine = get_credit_engine()
@@ -72,7 +72,7 @@ async def health_check(session: AsyncSession = Depends(get_db)) -> dict[str, Any
         "engine_mode": settings.engine_mode,
         "accounts_count": acct_count,
         "journal_entries_count": entry_count,
-        "borrowers_portfolio_count": int(len(credit_engine.portfolio_df)),
+        "borrowers_portfolio_count": credit_engine.total_borrowers,
         "fx_usd_idr": settings.fx_usd_idr,
         "trial_balance_balanced": tb["balanced"],
         "trial_balance_delta_cents": tb["delta_cents"],
@@ -278,6 +278,13 @@ async def create_transfer(
 
 @router.get("/fraud/graph")
 async def get_fraud_graph(session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    # Strictly read-only GET (no DELETE+INSERT side effects)
+    return await analyze_fraud_graph(session, persist_alerts=False)
+
+
+@router.post("/fraud/rescan")
+async def rescan_fraud_graph(request: Request, session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    await _enforce_rate_limit(request, "fraud_sim", limit=20, window_sec=60)
     return await analyze_fraud_graph(session, persist_alerts=True)
 
 
@@ -511,7 +518,12 @@ async def verify_webhook_signature_route(
     ep = await session.get(WebhookEndpoint, payload.endpoint_id)
     if ep is None:
         raise HTTPException(status_code=404, detail="Webhook endpoint not found.")
-    return verify_signature(payload.payload_json, payload.signature_header, ep.secret)
+    return verify_signature(
+        payload.payload_json,
+        payload.signature_header,
+        ep.secret,
+        tolerance_sec=0 if payload.allow_stale else 300,
+    )
 
 
 @router.post("/rate-limit/probe")
@@ -602,7 +614,9 @@ async def export_gold_mart(mart: str, session: AsyncSession = Depends(get_db)) -
                 ]
             )
     elif mart == "credit_portfolio_risk":
-        df = get_credit_engine().portfolio_df
+        loans = (
+            await session.execute(select(BorrowerLoan).order_by(desc(BorrowerLoan.expected_loss_usd)))
+        ).scalars().all()
         writer.writerow(
             [
                 "borrower_code",
@@ -622,24 +636,24 @@ async def export_gold_mart(mart: str, session: AsyncSession = Depends(get_db)) -
                 "defaulted",
             ]
         )
-        for _, r in df.iterrows():
+        for r in loans:
             writer.writerow(
                 [
-                    csv_safe_cell(r["borrower_code"]),
-                    csv_safe_cell(r["segment"]),
-                    csv_safe_cell(r["country"]),
-                    csv_safe_cell(r["cohort"]),
-                    f"{r['annual_income_usd']:.2f}",
-                    f"{r['loan_amount_usd']:.2f}",
-                    f"{r['dti_ratio']:.4f}",
-                    f"{r['credit_utilization']:.4f}",
-                    int(r["delinquencies_24m"]),
-                    f"{r['pd_score']:.5f}",
-                    f"{r['lgd_rate']:.4f}",
-                    f"{r['ead_usd']:.2f}",
-                    f"{r['expected_loss_usd']:.2f}",
-                    csv_safe_cell(r["risk_grade"]),
-                    int(r["defaulted"]),
+                    csv_safe_cell(r.borrower_code),
+                    csv_safe_cell(r.segment),
+                    csv_safe_cell(r.country),
+                    csv_safe_cell(r.cohort),
+                    f"{r.annual_income_usd:.2f}",
+                    f"{r.loan_amount_usd:.2f}",
+                    f"{r.dti_ratio:.4f}",
+                    f"{r.credit_utilization:.4f}",
+                    int(r.delinquencies_24m),
+                    f"{r.pd_score:.5f}",
+                    f"{r.lgd_rate:.4f}",
+                    f"{r.ead_usd:.2f}",
+                    f"{r.expected_loss_usd:.2f}",
+                    csv_safe_cell(r.risk_grade),
+                    int(bool(r.defaulted)),
                 ]
             )
     elif mart == "fraud_alerts":

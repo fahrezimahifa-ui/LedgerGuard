@@ -4,11 +4,21 @@ const isProd = process.env.NODE_ENV === "production";
 const sameOriginApi = process.env.NEXT_PUBLIC_API_URL === "";
 const internalApiProxy = process.env.INTERNAL_API_PROXY_URL;
 
+const rawApiUrl = (process.env.NEXT_PUBLIC_API_URL ?? "").trim();
+let apiOrigin = "";
+if (rawApiUrl) {
+  try {
+    apiOrigin = new URL(rawApiUrl).origin;
+  } catch {
+    apiOrigin = "";
+  }
+}
+
 const connectSrc = sameOriginApi
   ? "connect-src 'self'"
   : isProd
-  ? "connect-src 'self' http://127.0.0.1:8001 http://localhost:8001"
-  : "connect-src 'self' http://127.0.0.1:8001 http://localhost:8001 ws://127.0.0.1:3001 ws://localhost:3001";
+  ? `connect-src 'self' ${apiOrigin || "http://127.0.0.1:8001 http://localhost:8001"}`
+  : `connect-src 'self' ${apiOrigin ? `${apiOrigin} ` : ""}http://127.0.0.1:8001 http://localhost:8001 ws://127.0.0.1:3001 ws://localhost:3001`;
 
 const cspDirectives = [
   "default-src 'self'",

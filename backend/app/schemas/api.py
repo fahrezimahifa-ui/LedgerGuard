@@ -39,3 +39,4 @@ class WebhookVerifyRequest(BaseModel):
     endpoint_id: str = Field(..., min_length=2, max_length=64, pattern=r"^[A-Za-z0-9_-]{2,64}$")
     payload_json: str = Field(..., min_length=2, max_length=32_768)
     signature_header: str = Field(..., min_length=4, max_length=256)
+    allow_stale: bool = False
