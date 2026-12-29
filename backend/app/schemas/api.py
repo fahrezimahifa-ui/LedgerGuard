@@ -4,8 +4,8 @@ from pydantic import BaseModel, Field
 
 
 class TransferRequest(BaseModel):
-    source_account_id: str = Field(..., min_length=2, max_length=48)
-    destination_account_id: str = Field(..., min_length=2, max_length=48)
+    source_account_id: str = Field(..., min_length=2, max_length=48, pattern=r"^[A-Za-z0-9_-]{2,48}$")
+    destination_account_id: str = Field(..., min_length=2, max_length=48, pattern=r"^[A-Za-z0-9_-]{2,48}$")
     amount_cents: int = Field(..., gt=0, le=100_000_000_00)
     fee_cents: int = Field(default=0, ge=0, le=10_000_000_00)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
@@ -30,12 +30,12 @@ class WebhookEndpointUpdateRequest(BaseModel):
 
 
 class WebhookDispatchRequest(BaseModel):
-    endpoint_id: str | None = None
-    event_type: str = Field(default="transfer.posted", max_length=48)
+    endpoint_id: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9_-]{2,64}$")
+    event_type: str = Field(default="transfer.posted", max_length=48, pattern=r"^[a-z0-9._-]{2,48}$")
     message: str = Field(default="Manual verification dispatch from Ops Console", max_length=200)
 
 
 class WebhookVerifyRequest(BaseModel):
-    endpoint_id: str
-    payload_json: str
-    signature_header: str
+    endpoint_id: str = Field(..., min_length=2, max_length=64, pattern=r"^[A-Za-z0-9_-]{2,64}$")
+    payload_json: str = Field(..., min_length=2, max_length=32_768)
+    signature_header: str = Field(..., min_length=4, max_length=256)

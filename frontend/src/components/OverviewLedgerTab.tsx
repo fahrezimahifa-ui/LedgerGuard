@@ -39,6 +39,15 @@ import {
   HatchedProgressBar,
   MicroTickSparkline,
 } from "@/components/MicroCharts";
+import SegmentedControl from "@/components/SegmentedControl";
+
+const FILTER_OPTIONS = [
+  { id: "ALL", label: "All" },
+  { id: "TRANSFER", label: "Transfer" },
+  { id: "SETTLEMENT", label: "Settlement" },
+  { id: "FUNDING", label: "Funding" },
+  { id: "FRAUD_SIM", label: "Fraud Sim" },
+] as const;
 
 interface OverviewLedgerTabProps {
   overview: OverviewResponse | null;
@@ -69,7 +78,7 @@ export default function OverviewLedgerTab({
   const [accounts, setAccounts] = useState<AccountItem[]>([]);
   const [entries, setEntries] = useState<JournalEntryItem[]>([]);
   const [recentAllEntries, setRecentAllEntries] = useState<JournalEntryItem[]>([]);
-  const [entryFilter, setEntryFilter] = useState<string>("ALL");
+  const [entryFilter, setEntryFilter] = useState<(typeof FILTER_OPTIONS)[number]["id"]>("ALL");
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -360,7 +369,10 @@ export default function OverviewLedgerTab({
             </div>
 
             <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <span className="text-[32px] font-light leading-none tracking-[-0.035em] text-white tabular-nums sm:text-[40px]">
+              <span
+                key={`hero-${currency}-${kpis?.processed_volume_cents ?? 0}`}
+                className="value-swap text-[32px] font-light leading-none tracking-[-0.035em] text-white tabular-nums sm:text-[40px]"
+              >
                 {formatMoneyFromCents(kpis?.processed_volume_cents ?? 0, currency, fx)}
               </span>
               <span className="text-[12.5px] font-normal text-white/75 tabular-nums">
@@ -399,7 +411,10 @@ export default function OverviewLedgerTab({
                   ACC-FEE-REV
                 </span>
               </div>
-              <div className="mt-2 text-[24px] font-normal leading-tight tracking-[-0.025em] text-[var(--text-primary)] tabular-nums">
+              <div
+                key={`fee-${currency}-${kpis?.fee_revenue_cents ?? 0}`}
+                className="value-swap mt-2 text-[24px] font-normal leading-tight tracking-[-0.025em] text-[var(--text-primary)] tabular-nums"
+              >
                 {formatMoneyFromCents(kpis?.fee_revenue_cents ?? 0, currency, fx)}
               </div>
             </div>
@@ -421,7 +436,10 @@ export default function OverviewLedgerTab({
                   <span className="tabular-nums">{kpis?.open_fraud_alerts ?? 0} rings</span>
                 </span>
               </div>
-              <div className="mt-2 text-[24px] font-normal leading-tight tracking-[-0.025em] text-[var(--text-primary)] tabular-nums">
+              <div
+                key={`fraud-${currency}-${kpis?.fraud_exposure_cents ?? 0}`}
+                className="value-swap mt-2 text-[24px] font-normal leading-tight tracking-[-0.025em] text-[var(--text-primary)] tabular-nums"
+              >
                 {formatMoneyFromCents(kpis?.fraud_exposure_cents ?? 0, currency, fx)}
               </div>
             </div>
@@ -439,7 +457,10 @@ export default function OverviewLedgerTab({
                   Basel expected loss (5,000 loans)
                 </span>
                 <div className="mt-1.5 flex flex-wrap items-baseline gap-2">
-                  <span className="text-[24px] font-normal leading-tight tracking-[-0.025em] text-[var(--text-primary)] tabular-nums">
+                  <span
+                    key={`el-${currency}`}
+                    className="value-swap text-[24px] font-normal leading-tight tracking-[-0.025em] text-[var(--text-primary)] tabular-nums"
+                  >
                     {formatMoneyFromUsd(kpis?.portfolio_expected_loss_usd ?? 0, currency, fx, true)}
                   </span>
                   <span className="text-[12px] text-[var(--text-muted)] tabular-nums">
@@ -814,29 +835,13 @@ export default function OverviewLedgerTab({
             </span>
           </div>
 
-          <div
-            className="inline-flex flex-wrap items-center gap-1 rounded-[8px] bg-[var(--bg-well)] p-1"
-            role="group"
-            aria-label="Filter journal entries"
-          >
-            {FILTER_TYPES.map((type) => {
-              const active = entryFilter === type;
-              return (
-                <button
-                  key={type}
-                  type="button"
-                  onClick={() => setEntryFilter(type)}
-                  className={`tap-press rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium cursor-pointer ${
-                    active
-                      ? "bg-white text-[var(--text-primary)] shadow-2xs"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  {humanizeLabel(type)}
-                </button>
-              );
-            })}
-          </div>
+          <SegmentedControl
+            options={FILTER_OPTIONS}
+            value={entryFilter}
+            onChange={setEntryFilter}
+            ariaLabel="Filter journal entries"
+            size="xs"
+          />
         </div>
 
         <div className="table-scroll overflow-x-auto">
@@ -852,7 +857,7 @@ export default function OverviewLedgerTab({
                 <th className="px-6 py-3 text-right">Timestamp</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[var(--border-subtle)]">
+            <tbody key={`${entryFilter}-${currency}`} className="panel-enter divide-y divide-[var(--border-subtle)]">
               {entries.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-6 py-10 text-center text-[13px] text-[var(--text-muted)]">
@@ -866,14 +871,13 @@ export default function OverviewLedgerTab({
                     <React.Fragment key={entry.id}>
                       <tr
                         onClick={() => setExpandedId(isOpen ? null : entry.id)}
-                        className="cursor-pointer transition-colors hover:bg-[var(--bg-well)]/50"
+                        className="interactive-row cursor-pointer hover:bg-[var(--bg-well)]/50"
                       >
                         <td className="px-4 py-3 text-[var(--text-muted)]">
-                          {isOpen ? (
-                            <ChevronDown className="h-4 w-4" strokeWidth={1.7} />
-                          ) : (
-                            <ChevronRight className="h-4 w-4" strokeWidth={1.7} />
-                          )}
+                          <ChevronRight
+                            className={`chevron-rot h-4 w-4 ${isOpen ? "rotate-90 text-[var(--text-primary)]" : "rotate-0"}`}
+                            strokeWidth={1.7}
+                          />
                         </td>
                         <td className="px-3 py-3">
                           <div className="font-mono text-[12px] font-medium text-[var(--text-primary)]">

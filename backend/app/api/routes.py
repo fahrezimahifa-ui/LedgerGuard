@@ -17,6 +17,7 @@ from app.config import get_settings
 from app.core.ledger import post_transfer, verify_trial_balance
 from app.core.queue import event_queue
 from app.core.rate_limiter import rate_limiter
+from app.core.security import csv_safe_cell, extract_client_ip
 from app.core.webhooks import attempt_delivery, dispatch_event, replay_delivery, verify_signature
 from app.db.base import get_db
 from app.db.models import (
@@ -41,8 +42,17 @@ router = APIRouter(prefix="/api")
 
 
 def _client_key(request: Request, bucket: str) -> str:
-    ip = request.client.host if request.client else "local"
-    return f"{bucket}:{ip}"
+    return f"{bucket}:{extract_client_ip(request)}"
+
+
+async def _enforce_rate_limit(request: Request, bucket: str, limit: int, window_sec: int) -> None:
+    rl = await rate_limiter.check(_client_key(request, bucket), limit=limit, window_sec=window_sec)
+    if not rl.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded. Retry after window resets.",
+            headers=rl.to_headers(),
+        )
 
 
 @router.get("/health")
@@ -272,8 +282,9 @@ async def get_fraud_graph(session: AsyncSession = Depends(get_db)) -> dict[str, 
 
 
 @router.post("/fraud/simulate-ring")
-async def simulate_fraud_ring(session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def simulate_fraud_ring(request: Request, session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """Inject a fresh 3-hop circular transfer loop via the real ACID ledger and re-scan the graph."""
+    await _enforce_rate_limit(request, "fraud_sim", limit=15, window_sec=60)
     tag = uuid.uuid4().hex[:6].upper()
     legs = [
         ("ACC-MULE-A", "ACC-MULE-B", 2_500_00),
@@ -347,7 +358,8 @@ async def get_credit_summary(session: AsyncSession = Depends(get_db)) -> dict[st
 
 
 @router.post("/credit/score")
-async def score_borrower(payload: CreditScoreRequest) -> dict[str, Any]:
+async def score_borrower(payload: CreditScoreRequest, request: Request) -> dict[str, Any]:
+    await _enforce_rate_limit(request, "credit_score", limit=60, window_sec=60)
     engine = get_credit_engine()
     return engine.score_single(
         segment=payload.segment,
@@ -383,8 +395,10 @@ async def list_webhook_endpoints(session: AsyncSession = Depends(get_db)) -> dic
 async def update_webhook_endpoint(
     endpoint_id: str,
     payload: WebhookEndpointUpdateRequest,
+    request: Request,
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    await _enforce_rate_limit(request, "webhooks_mut", limit=30, window_sec=60)
     ep = await session.get(WebhookEndpoint, endpoint_id)
     if ep is None:
         raise HTTPException(status_code=404, detail="Webhook endpoint not found.")
@@ -437,8 +451,10 @@ async def list_webhook_deliveries(
 @router.post("/webhooks/dispatch")
 async def manual_dispatch_webhook(
     payload: WebhookDispatchRequest,
+    request: Request,
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    await _enforce_rate_limit(request, "webhooks_mut", limit=30, window_sec=60)
     deliveries = await dispatch_event(
         session=session,
         event_type=payload.event_type,
@@ -468,8 +484,10 @@ async def manual_dispatch_webhook(
 @router.post("/webhooks/deliveries/{delivery_id}/replay")
 async def replay_webhook_delivery(
     delivery_id: str,
+    request: Request,
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    await _enforce_rate_limit(request, "webhooks_mut", limit=30, window_sec=60)
     updated = await replay_delivery(session, delivery_id)
     if updated is None:
         raise HTTPException(status_code=404, detail="Webhook delivery not found.")
@@ -486,8 +504,10 @@ async def replay_webhook_delivery(
 @router.post("/webhooks/verify-signature")
 async def verify_webhook_signature_route(
     payload: WebhookVerifyRequest,
+    request: Request,
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    await _enforce_rate_limit(request, "webhooks_verify", limit=60, window_sec=60)
     ep = await session.get(WebhookEndpoint, payload.endpoint_id)
     if ep is None:
         raise HTTPException(status_code=404, detail="Webhook endpoint not found.")
@@ -530,8 +550,19 @@ async def rate_limit_probe(request: Request) -> Response:
     )
 
 
+ALLOWED_GOLD_MARTS: dict[str, str] = {
+    "ledger_transactions": "gold_ledger_transactions.csv",
+    "credit_portfolio_risk": "gold_credit_portfolio_risk.csv",
+    "fraud_alerts": "gold_fraud_alerts.csv",
+}
+
+
 @router.get("/exports/{mart}.csv")
 async def export_gold_mart(mart: str, session: AsyncSession = Depends(get_db)) -> StreamingResponse:
+    filename = ALLOWED_GOLD_MARTS.get(mart)
+    if filename is None:
+        raise HTTPException(status_code=404, detail="Unknown Gold mart.")
+
     buf = io.StringIO()
     writer = csv.writer(buf)
 
@@ -557,12 +588,12 @@ async def export_gold_mart(mart: str, session: AsyncSession = Depends(get_db)) -
         for e in entries:
             writer.writerow(
                 [
-                    e.id,
-                    e.reference,
-                    e.entry_type,
-                    e.status,
-                    e.source_account_id or "",
-                    e.destination_account_id or "",
+                    csv_safe_cell(e.id),
+                    csv_safe_cell(e.reference),
+                    csv_safe_cell(e.entry_type),
+                    csv_safe_cell(e.status),
+                    csv_safe_cell(e.source_account_id or ""),
+                    csv_safe_cell(e.destination_account_id or ""),
                     f"{e.total_amount_cents / 100:.2f}",
                     f"{e.fee_cents / 100:.2f}",
                     e.fraud_score,
@@ -594,10 +625,10 @@ async def export_gold_mart(mart: str, session: AsyncSession = Depends(get_db)) -
         for _, r in df.iterrows():
             writer.writerow(
                 [
-                    r["borrower_code"],
-                    r["segment"],
-                    r["country"],
-                    r["cohort"],
+                    csv_safe_cell(r["borrower_code"]),
+                    csv_safe_cell(r["segment"]),
+                    csv_safe_cell(r["country"]),
+                    csv_safe_cell(r["cohort"]),
                     f"{r['annual_income_usd']:.2f}",
                     f"{r['loan_amount_usd']:.2f}",
                     f"{r['dti_ratio']:.4f}",
@@ -607,7 +638,7 @@ async def export_gold_mart(mart: str, session: AsyncSession = Depends(get_db)) -
                     f"{r['lgd_rate']:.4f}",
                     f"{r['ead_usd']:.2f}",
                     f"{r['expected_loss_usd']:.2f}",
-                    r["risk_grade"],
+                    csv_safe_cell(r["risk_grade"]),
                     int(r["defaulted"]),
                 ]
             )
@@ -630,24 +661,24 @@ async def export_gold_mart(mart: str, session: AsyncSession = Depends(get_db)) -
             accts = " | ".join(json.loads(a.involved_accounts_json))
             writer.writerow(
                 [
-                    a.id,
-                    a.pattern_type,
-                    a.severity,
+                    csv_safe_cell(a.id),
+                    csv_safe_cell(a.pattern_type),
+                    csv_safe_cell(a.severity),
                     a.risk_score,
-                    accts,
+                    csv_safe_cell(accts),
                     f"{a.total_exposure_cents / 100:.2f}",
-                    a.status,
-                    a.evidence_summary,
+                    csv_safe_cell(a.status),
+                    csv_safe_cell(a.evidence_summary),
                     a.detected_at.isoformat() if a.detected_at else "",
                 ]
             )
-    else:
-        raise HTTPException(status_code=404, detail=f"Unknown Gold mart '{mart}'.")
 
     buf.seek(0)
-    filename = f"gold_{mart}.csv"
     return StreamingResponse(
         iter([buf.getvalue()]),
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
     )

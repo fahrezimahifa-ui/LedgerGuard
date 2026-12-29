@@ -308,7 +308,10 @@ export default function FraudGraphTab({ currency, fxRate, onRefreshAll }: FraudG
                 <span className="text-[12px] font-medium text-[var(--text-muted)]">
                   Flagged graph exposure
                 </span>
-                <div className="mt-1 text-[30px] font-light leading-tight tracking-[-0.03em] text-[var(--text-primary)] tabular-nums">
+                <div
+                  key={`exp-${currency}-${graph.summary.total_exposure_cents}`}
+                  className="value-swap mt-1 text-[30px] font-light leading-tight tracking-[-0.03em] text-[var(--text-primary)] tabular-nums"
+                >
                   {formatMoneyFromCents(graph.summary.total_exposure_cents, currency, fxRate, true)}
                 </div>
               </div>
@@ -496,9 +499,9 @@ export default function FraudGraphTab({ currency, fxRate, onRefreshAll }: FraudG
                 <th className="px-6 py-3 text-right">Risk score</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[var(--border-subtle)]">
+            <tbody key={`${graph.alerts.length}-${currency}`} className="panel-enter divide-y divide-[var(--border-subtle)]">
               {graph.alerts.map((alert) => (
-                <tr key={alert.id} className="hover:bg-[var(--bg-well)]/50">
+                <tr key={alert.id} className="interactive-row hover:bg-[var(--bg-well)]/50">
                   <td className="px-6 py-3 font-mono text-[12px] font-medium text-[var(--text-primary)]">
                     {alert.id}
                   </td>

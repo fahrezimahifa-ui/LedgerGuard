@@ -60,10 +60,23 @@ class RateLimitDecision:
 
 
 class SlidingWindowRateLimiter:
+    MAX_TRACKED_KEYS = 2000
+
     def __init__(self, redis_client: Redis | None = None) -> None:
         self._redis = redis_client
         self._buckets: dict[str, deque[float]] = defaultdict(deque)
         self._lock = asyncio.Lock()
+
+    def _evict_if_oversized(self, now: float, window_sec: int) -> None:
+        if len(self._buckets) < self.MAX_TRACKED_KEYS:
+            return
+        cutoff = now - max(window_sec, 60)
+        stale = [k for k, q in self._buckets.items() if not q or q[-1] <= cutoff]
+        for k in stale:
+            self._buckets.pop(k, None)
+        while len(self._buckets) >= self.MAX_TRACKED_KEYS:
+            oldest_key = next(iter(self._buckets))
+            self._buckets.pop(oldest_key, None)
 
     @property
     def backend_name(self) -> str:
@@ -106,6 +119,7 @@ class SlidingWindowRateLimiter:
 
         async with self._lock:
             now = time.time()
+            self._evict_if_oversized(now, window_sec)
             dq = self._buckets[key]
             cutoff = now - window_sec
             while dq and dq[0] <= cutoff:
@@ -152,6 +166,7 @@ class SlidingWindowRateLimiter:
 
         async with self._lock:
             now = time.time()
+            self._evict_if_oversized(now, window_sec)
             dq = self._buckets[key]
             cutoff = now - window_sec
             while dq and dq[0] <= cutoff:

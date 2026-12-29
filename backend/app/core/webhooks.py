@@ -3,11 +3,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import ipaddress
 import json
+import socket
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import select
@@ -58,9 +61,34 @@ def verify_signature(
         if is_valid
         else "HMAC-SHA256 mismatch — payload or secret was modified.",
         "timestamp": ts,
-        "expected_prefix": f"{expected_sig[:12]}...",
         "provided_prefix": f"{sig_provided[:12]}...",
     }
+
+
+def _validate_outbound_webhook_url(url: str) -> tuple[bool, str | None]:
+    """Block SSRF against loopback, private, link-local, or cloud metadata addresses."""
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        return False, "Outbound webhooks require an explicit HTTPS hostname."
+    host = parsed.hostname.lower()
+    if host in {"localhost", "metadata.google.internal"} or host.endswith(".local"):
+        return False, "Blocked internal/metadata webhook hostname."
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+    except OSError:
+        return False, "Unable to resolve webhook hostname."
+    for _fam, _type, _proto, _canon, sockaddr in infos:
+        ip = ipaddress.ip_address(sockaddr[0])
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            return False, "Blocked non-public IP address for outbound webhook."
+    return True, None
 
 
 async def _simulate_or_send(endpoint: WebhookEndpoint, payload_json: str, sig_header: str) -> tuple[bool, int | None, str | None]:
@@ -73,8 +101,12 @@ async def _simulate_or_send(endpoint: WebhookEndpoint, payload_json: str, sig_he
             return False, 504, "Simulated upstream read timeout (5000ms exceeded)"
         return True, 200, None
 
+    url_ok, url_err = _validate_outbound_webhook_url(endpoint.url)
+    if not url_ok:
+        return False, None, url_err
+
     try:
-        async with httpx.AsyncClient(timeout=3.0) as client:
+        async with httpx.AsyncClient(timeout=3.0, follow_redirects=False) as client:
             resp = await client.post(
                 endpoint.url,
                 content=payload_json,
@@ -85,8 +117,8 @@ async def _simulate_or_send(endpoint: WebhookEndpoint, payload_json: str, sig_he
             )
             ok = 200 <= resp.status_code < 300
             return ok, resp.status_code, None if ok else f"HTTP {resp.status_code}"
-    except Exception as exc:
-        return False, None, str(exc)[:240]
+    except Exception:
+        return False, None, "Outbound webhook delivery failed."
 
 
 async def dispatch_event(

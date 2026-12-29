@@ -129,7 +129,7 @@ export default function IntegrityExportsTab({ overview, currency }: IntegrityExp
         </div>
 
         {tb && (
-          <div className="mt-5 grid grid-cols-1 items-end gap-6 lg:grid-cols-12">
+          <div key={`${tb.checked_at}-${currency}`} className="panel-enter mt-5 grid grid-cols-1 items-end gap-6 lg:grid-cols-12">
             {/* Primary Proof Focal Readout */}
             <div className="lg:col-span-5">
               <span className="text-[12px] font-medium text-[var(--text-muted)]">
@@ -234,7 +234,7 @@ export default function IntegrityExportsTab({ overview, currency }: IntegrityExp
             onClick={handleCopy}
             className="btn-secondary inline-flex h-8 items-center gap-1.5 px-2.5 text-[11.5px] font-medium"
           >
-            {copied ? <Check className="h-3.5 w-3.5 text-[var(--status-ok)]" /> : <Copy className="h-3.5 w-3.5" />}
+            {copied ? <Check key="chk" className="icon-pop h-3.5 w-3.5 text-[var(--status-ok)]" /> : <Copy key="cpy" className="icon-pop h-3.5 w-3.5" />}
             {copied ? "Copied" : "Copy"}
           </button>
         </div>

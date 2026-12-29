@@ -5,13 +5,15 @@ import logging
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.routes import router as api_router
 from app.config import get_settings
 from app.core.queue import event_queue
 from app.core.rate_limiter import rate_limiter
+from app.core.security import SecurityHeadersAndBodyLimitMiddleware
 from app.core.webhooks import attempt_delivery
 from app.db.base import Base, dispose_engine, get_engine, get_session_factory, init_engine
 from app.db.seed import seed_database_if_empty
@@ -88,16 +90,26 @@ def create_app() -> FastAPI:
         title=settings.app_name,
         version=settings.app_version,
         lifespan=lifespan,
+        docs_url=None if settings.disable_docs else "/docs",
+        redoc_url=None if settings.disable_docs else "/redoc",
+        openapi_url=None if settings.disable_docs else "/openapi.json",
     )
+    app.add_middleware(SecurityHeadersAndBodyLimitMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
         allow_origin_regex=settings.cors_origin_regex,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+        allow_headers=["Content-Type", "Accept", "Idempotency-Key"],
         expose_headers=["X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset", "Retry-After"],
     )
+
+    @app.exception_handler(Exception)
+    async def _unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+        logger.exception("Unhandled LedgerGuard API exception: %s", exc)
+        return JSONResponse(status_code=500, content={"detail": "Internal server error."})
+
     app.include_router(api_router)
     return app
 

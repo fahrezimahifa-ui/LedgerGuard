@@ -20,6 +20,19 @@ import {
   type WebhookEndpointItem,
 } from "@/lib/api";
 import { formatShortTime } from "@/lib/format";
+import SegmentedControl from "@/components/SegmentedControl";
+
+const MODE_OPTIONS = [
+  { id: "OK", label: "200 OK" },
+  { id: "FAIL_503", label: "503" },
+  { id: "TIMEOUT", label: "Timeout" },
+] as const;
+
+const DELIVERY_FILTER_OPTIONS = [
+  { id: "ALL", label: "All" },
+  { id: "DLQ", label: "DLQ" },
+  { id: "DELIVERED", label: "Delivered" },
+] as const;
 
 interface WebhooksOpsTabProps {
   onRefreshAll: () => Promise<void>;
@@ -239,7 +252,7 @@ export default function WebhooksOpsTab({ onRefreshAll }: WebhooksOpsTabProps) {
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span
-                      className={`h-2 w-2 shrink-0 rounded-full ${
+                      className={`h-2 w-2 shrink-0 rounded-full transition-colors duration-200 ${
                         ep.simulated_mode === "OK" ? "bg-emerald-500" : "bg-rose-500"
                       }`}
                       aria-hidden="true"
@@ -253,32 +266,15 @@ export default function WebhooksOpsTab({ onRefreshAll }: WebhooksOpsTabProps) {
                   </div>
                 </div>
 
-                <div
-                  className="inline-flex items-center gap-0.5 rounded-[8px] bg-[var(--bg-well)] p-0.5"
-                  role="group"
-                  aria-label={`Simulation mode for ${ep.name}`}
-                >
-                  {(["OK", "FAIL_503", "TIMEOUT"] as const).map((mode) => {
-                    const active = ep.simulated_mode === mode;
-                    return (
-                      <button
-                        key={mode}
-                        type="button"
-                        disabled={busyId === ep.id}
-                        onClick={() => handleModeChange(ep.id, mode)}
-                        className={`tap-press rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium cursor-pointer ${
-                          active
-                            ? mode === "OK"
-                              ? "bg-white text-[var(--status-ok)] shadow-2xs"
-                              : "bg-white text-[var(--status-danger)] shadow-2xs"
-                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        {mode === "OK" ? "200 OK" : mode === "FAIL_503" ? "503" : "Timeout"}
-                      </button>
-                    );
-                  })}
-                </div>
+                <SegmentedControl
+                  options={MODE_OPTIONS}
+                  value={ep.simulated_mode}
+                  onChange={(mode) => {
+                    if (busyId !== ep.id) void handleModeChange(ep.id, mode);
+                  }}
+                  ariaLabel={`Simulation mode for ${ep.name}`}
+                  size="xs"
+                />
               </div>
             ))}
           </div>
@@ -376,29 +372,13 @@ export default function WebhooksOpsTab({ onRefreshAll }: WebhooksOpsTabProps) {
             </span>
           </div>
 
-          <div
-            className="inline-flex items-center gap-1 rounded-[8px] bg-[var(--bg-well)] p-1"
-            role="group"
-            aria-label="Filter webhook deliveries"
-          >
-            {(["ALL", "DLQ", "DELIVERED"] as const).map((st) => {
-              const active = statusFilter === st;
-              return (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() => setStatusFilter(st)}
-                  className={`tap-press rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium cursor-pointer ${
-                    active
-                      ? "bg-white text-[var(--text-primary)] shadow-2xs"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  {st === "ALL" ? "All" : st === "DLQ" ? "DLQ" : "Delivered"}
-                </button>
-              );
-            })}
-          </div>
+          <SegmentedControl
+            options={DELIVERY_FILTER_OPTIONS}
+            value={statusFilter}
+            onChange={setStatusFilter}
+            ariaLabel="Filter webhook deliveries"
+            size="xs"
+          />
         </div>
 
         <div className="table-scroll overflow-x-auto">
@@ -413,7 +393,7 @@ export default function WebhooksOpsTab({ onRefreshAll }: WebhooksOpsTabProps) {
                 <th className="px-6 py-3 text-right">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[var(--border-subtle)]">
+            <tbody key={statusFilter} className="panel-enter divide-y divide-[var(--border-subtle)]">
               {filteredDeliveries.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-6 py-10 text-center text-[13px] text-[var(--text-muted)]">
@@ -422,7 +402,7 @@ export default function WebhooksOpsTab({ onRefreshAll }: WebhooksOpsTabProps) {
                 </tr>
               ) : (
                 filteredDeliveries.map((d) => (
-                  <tr key={d.id} className="hover:bg-[var(--bg-well)]/50">
+                  <tr key={d.id} className="interactive-row hover:bg-[var(--bg-well)]/50">
                     <td className="px-6 py-3">
                       <div className="font-mono text-[12px] font-medium text-[var(--text-primary)]">
                         {d.id}

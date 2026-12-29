@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+import secrets
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,8 +23,13 @@ class Settings(BaseSettings):
     # Redis: optional; when unset uses thread-safe in-memory sliding window & asyncio.Queue
     redis_url: str | None = None
 
-    # Webhook HMAC signing
-    webhook_signing_secret: str = "whsec_ledgerguard_dev_9f4b2c71a8e05d36"
+    # Webhook HMAC signing (ephemeral 192-bit secret unless configured via env)
+    webhook_signing_secret: str = Field(
+        default_factory=lambda: f"whsec_{secrets.token_hex(24)}"
+    )
+
+    # Production hardening toggles
+    disable_docs: bool = False
 
     # Rate limits
     rate_limit_requests: int = 120
@@ -30,9 +37,11 @@ class Settings(BaseSettings):
     probe_rate_limit_requests: int = 10
     probe_rate_limit_window_sec: int = 15
 
-    # CORS
+    # CORS (narrowed strictly to local dev and owned Vercel deployment hostnames)
     cors_origins: str = "http://localhost:3001,http://127.0.0.1:3001,http://localhost:3000,http://127.0.0.1:3000"
-    cors_origin_regex: str | None = r"^https://ledgerguard(-[a-z0-9-]+)?\.vercel\.app$"
+    cors_origin_regex: str | None = (
+        r"^https://ledgerguard(-three|-sagittarius2|-[a-z0-9]+-sagittarius2)\.vercel\.app$"
+    )
 
     # Display FX rate (deterministic reference for USD/IDR toggle)
     fx_usd_idr: float = 15850.0

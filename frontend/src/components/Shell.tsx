@@ -18,12 +18,19 @@ import {
 } from "lucide-react";
 import type { OverviewResponse } from "@/lib/api";
 import { type DisplayCurrency, formatMoneyFromCents } from "@/lib/format";
+import SegmentedControl from "@/components/SegmentedControl";
 
 export type TabKey = "overview" | "fraud" | "credit" | "webhooks" | "integrity";
+
+const CURRENCY_OPTIONS = [
+  { id: "USD", label: "USD" },
+  { id: "IDR", label: "IDR" },
+] as const;
 
 interface ShellProps {
   activeTab: TabKey;
   onSelectTab: (tab: TabKey) => void;
+  onPrefetchTab?: (tab: TabKey) => void;
   currency: DisplayCurrency;
   onToggleCurrency: (c: DisplayCurrency) => void;
   overview: OverviewResponse | null;
@@ -87,6 +94,7 @@ function BrandMark() {
 export default function Shell({
   activeTab,
   onSelectTab,
+  onPrefetchTab,
   currency,
   onToggleCurrency,
   overview,
@@ -141,6 +149,8 @@ export default function Shell({
         type="button"
         data-tab={item.key}
         title={isCompact ? item.label : undefined}
+        onMouseEnter={() => onPrefetchTab?.(item.key)}
+        onFocus={() => onPrefetchTab?.(item.key)}
         onClick={() => {
           onSelectTab(item.key);
           setDrawerOpen(false);
@@ -269,21 +279,22 @@ export default function Shell({
                       setOpenGroups((prev) => ({ ...prev, [group.id]: !prev[group.id] }))
                     }
                     aria-expanded={isOpen}
-                    className="flex w-full items-center gap-1.5 px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                    className="tap-press flex w-full items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
                     <span>{group.title}</span>
-                    {isOpen ? (
-                      <ChevronDown className="h-3 w-3 opacity-70" strokeWidth={1.8} />
-                    ) : (
-                      <ChevronRight className="h-3 w-3 opacity-70" strokeWidth={1.8} />
-                    )}
+                    <ChevronDown
+                      className={`chevron-rot h-3 w-3 opacity-70 ${isOpen ? "rotate-0" : "-rotate-90"}`}
+                      strokeWidth={1.8}
+                    />
                   </button>
 
-                  {isOpen && (
-                    <div className="panel-enter ml-3.5 border-l border-slate-900/[0.08] pl-2 space-y-0.5">
-                      {group.items.map((item) => renderNavButton(item, isMobile, true))}
+                  <div className="collapse-grid" data-open={isOpen ? "true" : "false"}>
+                    <div className="collapse-inner">
+                      <div className="ml-3.5 border-l border-slate-900/[0.08] pl-2 py-0.5 space-y-0.5">
+                        {group.items.map((item) => renderNavButton(item, isMobile, true))}
+                      </div>
                     </div>
-                  )}
+                  </div>
                 </div>
               );
             })}
@@ -328,14 +339,16 @@ export default function Shell({
 
   return (
     <div className="flex min-h-screen w-full overflow-x-clip bg-[var(--bg-canvas)]">
-      {/* Desktop Sticky Collapsible Rail */}
-      <aside
-        className={`hidden shrink-0 border-r border-[var(--border-subtle)] lg:sticky lg:top-0 lg:block lg:h-screen transition-[width] duration-150 ${
+      {/* Desktop Full-Height Rail Column + Viewport-Sticky Nested Scroll Sidebar */}
+      <div
+        className={`sidebar-rail hidden shrink-0 self-stretch border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] lg:block ${
           collapsed ? "w-[68px]" : "w-[232px]"
         }`}
       >
-        {renderSidebarContent(false)}
-      </aside>
+        <aside className="sticky top-0 flex h-[100dvh] flex-col overflow-hidden">
+          {renderSidebarContent(false)}
+        </aside>
+      </div>
 
       {/* Mobile & Tablet Drawer */}
       {drawerOpen && (
@@ -365,7 +378,7 @@ export default function Shell({
               <Menu className="h-5 w-5" strokeWidth={1.7} />
             </button>
 
-            <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-[13px]">
+            <nav key={activeTab} aria-label="Breadcrumb" className="value-swap flex min-w-0 items-center gap-1.5 text-[13px]">
               <span className="hidden text-[var(--text-muted)] sm:inline">{activeNav.section}</span>
               <ChevronRight className="hidden h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]/70 sm:inline" strokeWidth={1.7} />
               <h1 className="truncate font-medium tracking-[-0.01em] text-[var(--text-primary)]">
@@ -403,30 +416,15 @@ export default function Shell({
               <span className="text-[var(--text-secondary)] font-medium">{rlRemaining}</span>/{rlLimit} req
             </div>
 
-            {/* Crisp Concentric Segmented Currency Control */}
-            <div
-              className="inline-flex rounded-[8px] border border-[var(--border-subtle)] bg-white p-0.5 shadow-2xs"
-              role="group"
-              aria-label="Display currency"
-            >
-              {(["USD", "IDR"] as DisplayCurrency[]).map((c) => {
-                const active = currency === c;
-                return (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => onToggleCurrency(c)}
-                    className={`tap-press min-h-[28px] rounded-[6px] px-2.5 text-[11.5px] font-medium cursor-pointer ${
-                      active
-                        ? "bg-[#0F172A] text-white"
-                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {c}
-                  </button>
-                );
-              })}
-            </div>
+            {/* Crisp Concentric Sliding-Pill Segmented Currency Control */}
+            <SegmentedControl
+              options={CURRENCY_OPTIONS}
+              value={currency}
+              onChange={onToggleCurrency}
+              ariaLabel="Display currency"
+              size="xs"
+              variant="ink"
+            />
           </div>
         </header>
 

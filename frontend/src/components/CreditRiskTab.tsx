@@ -448,7 +448,7 @@ export default function CreditRiskTab({ currency, fxRate }: CreditRiskTabProps) 
                             }}
                           />
                           <ReferenceLine x={0} stroke="#CBD5E1" />
-                          <Bar dataKey="contribution_log_odds" radius={[4, 4, 4, 4]} barSize={16}>
+                          <Bar dataKey="contribution_log_odds" radius={[4, 4, 4, 4]} barSize={16} animationDuration={260} animationEasing="ease-out">
                             {scoreResult.drivers.map((entry, idx) => (
                               <Cell
                                 key={idx}
@@ -493,8 +493,8 @@ export default function CreditRiskTab({ currency, fxRate }: CreditRiskTabProps) 
                     }}
                   />
                   <Legend wrapperStyle={{ fontSize: 12, paddingTop: 6 }} />
-                  <Line type="monotone" dataKey="predicted_pct" name="Ideal calibrated" stroke="#CBD5E1" strokeDasharray="4 4" dot={false} strokeWidth={1.6} />
-                  <Line type="monotone" dataKey="observed_pct" name="Observed default %" stroke="#0F172A" strokeWidth={2.2} dot={{ r: 3.2, fill: "#0F172A" }} />
+                  <Line type="monotone" dataKey="predicted_pct" name="Ideal calibrated" stroke="#CBD5E1" strokeDasharray="4 4" dot={false} strokeWidth={1.6} animationDuration={280} animationEasing="ease-out" />
+                  <Line type="monotone" dataKey="observed_pct" name="Observed default %" stroke="#0F172A" strokeWidth={2.2} dot={{ r: 3.2, fill: "#0F172A" }} animationDuration={280} animationEasing="ease-out" />
                 </LineChart>
               </ResponsiveContainer>
             )}
@@ -525,8 +525,8 @@ export default function CreditRiskTab({ currency, fxRate }: CreditRiskTabProps) 
                     }}
                   />
                   <Legend wrapperStyle={{ fontSize: 12, paddingTop: 6 }} />
-                  <Bar dataKey="baseline_pct" name="Baseline share %" fill="#CBD5E1" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="recent_pct" name="Recent share %" fill="#2563EB" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="baseline_pct" name="Baseline share %" fill="#CBD5E1" radius={[4, 4, 0, 0]} animationDuration={280} animationEasing="ease-out" />
+                  <Bar dataKey="recent_pct" name="Recent share %" fill="#2563EB" radius={[4, 4, 0, 0]} animationDuration={280} animationEasing="ease-out" />
                 </BarChart>
               </ResponsiveContainer>
             )}
@@ -554,9 +554,9 @@ export default function CreditRiskTab({ currency, fxRate }: CreditRiskTabProps) 
                 <th className="px-6 py-3 text-right">Expected loss</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[var(--border-subtle)] tabular-nums">
+            <tbody key={currency} className="value-swap divide-y divide-[var(--border-subtle)] tabular-nums">
               {summary.grades.map((g) => (
-                <tr key={g.grade} className="hover:bg-[var(--bg-well)]/50">
+                <tr key={g.grade} className="interactive-row hover:bg-[var(--bg-well)]/50">
                   <td className="px-6 py-3 font-medium text-[var(--text-primary)]">Grade {g.grade}</td>
                   <td className="px-3 py-3 text-right text-[var(--text-secondary)]">{g.count.toLocaleString()}</td>
                   <td className="px-3 py-3 text-right text-[var(--text-secondary)]">{g.share_pct.toFixed(1)}%</td>
