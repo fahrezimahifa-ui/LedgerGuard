@@ -46,6 +46,7 @@ FEATURE_LABELS = {
 }
 
 ARTIFACT_PATH = Path(__file__).with_name("credit_artifacts.json")
+SEED_BORROWERS_PATH = Path(__file__).with_name("seed_borrowers.json")
 
 
 def _assign_grade(pd_score: float) -> tuple[str, str]:
@@ -257,49 +258,6 @@ def get_credit_engine() -> CreditRiskEngine:
 
 
 def build_seed_borrower_records(limit: int = 250) -> list[dict[str, Any]]:
-    """Lazy-only helper invoked solely when seeding a brand-new empty database."""
-    import sys
-    from pathlib import Path as _Path
-
-    scripts_dir = str(_Path(__file__).resolve().parents[2] / "scripts")
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    from bake_credit_artifacts import FEATURE_COLS as _FC, SEGMENT_LGD as _LGD, build_synthetic_portfolio
-
-    df = build_synthetic_portfolio(seed=42, n_baseline=3500, n_recent=1500).head(limit)
-    eng = get_credit_engine()
-    records: list[dict[str, Any]] = []
-    for _, r in df.iterrows():
-        scored = eng.score_single(
-            segment=str(r["segment"]),
-            annual_income_usd=float(r["annual_income_usd"]),
-            loan_amount_usd=float(r["loan_amount_usd"]),
-            dti_ratio=float(r["dti_ratio"]),
-            credit_utilization=float(r["credit_utilization"]),
-            credit_history_months=int(r["credit_history_months"]),
-            delinquencies_24m=int(r["delinquencies_24m"]),
-            chargeback_rate_bps=float(r["chargeback_rate_bps"]),
-        )
-        records.append(
-            {
-                "id": str(r["id"]),
-                "borrower_code": str(r["borrower_code"]),
-                "segment": str(r["segment"]),
-                "country": str(r["country"]),
-                "cohort": str(r["cohort"]),
-                "annual_income_usd": float(r["annual_income_usd"]),
-                "loan_amount_usd": float(r["loan_amount_usd"]),
-                "dti_ratio": float(r["dti_ratio"]),
-                "credit_utilization": float(r["credit_utilization"]),
-                "credit_history_months": int(r["credit_history_months"]),
-                "delinquencies_24m": int(r["delinquencies_24m"]),
-                "chargeback_rate_bps": float(r["chargeback_rate_bps"]),
-                "pd_score": float(scored["pd_score"]),
-                "lgd_rate": float(_LGD[str(r["segment"])]),
-                "ead_usd": float(scored["ead_usd"]),
-                "expected_loss_usd": float(scored["expected_loss_usd"]),
-                "risk_grade": str(scored["risk_grade"]),
-                "defaulted": bool(r["defaulted"]),
-            }
-        )
-    return records
+    """Load pre-baked deterministic borrower seed rows with zero numpy/pandas/sklearn imports."""
+    records = json.loads(SEED_BORROWERS_PATH.read_text(encoding="utf-8"))
+    return records[: max(0, int(limit))]
