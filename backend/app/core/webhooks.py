@@ -12,7 +12,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 
-import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -106,6 +105,8 @@ async def _simulate_or_send(endpoint: WebhookEndpoint, payload_json: str, sig_he
         return False, None, url_err
 
     try:
+        import httpx
+
         async with httpx.AsyncClient(timeout=3.0, follow_redirects=False) as client:
             resp = await client.post(
                 endpoint.url,

@@ -204,26 +204,28 @@ export default function AccountsGlTab({
             </button>
           </div>
 
-          {showCreate && (
-            <form onSubmit={handleCreate} className="grid grid-cols-2 gap-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-well)] p-4 sm:grid-cols-3">
-              <input value={newId} onChange={(e) => setNewId(e.target.value)} placeholder="ACC-WALLET-09" className="h-9 rounded-[7px] border border-[var(--border-subtle)] bg-white px-2.5 font-mono text-[12px]" required />
-              <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Account name" className="h-9 rounded-[7px] border border-[var(--border-subtle)] bg-white px-2.5 text-[12px]" required />
-              <input type="number" min={0} step="100" value={newInitUsd} onChange={(e) => setNewInitUsd(e.target.value)} placeholder="Initial USD" className="h-9 rounded-[7px] border border-[var(--border-subtle)] bg-white px-2.5 text-[12px] tabular-nums" />
-              <select value={newCat} onChange={(e) => setNewCat(e.target.value as "WALLET" | "MERCHANT")} className="h-9 rounded-[7px] border border-[var(--border-subtle)] bg-white px-2.5 text-[12px]">
-                <option value="WALLET">Wallet</option>
-                <option value="MERCHANT">Merchant</option>
-              </select>
-              <select value={newCountry} onChange={(e) => setNewCountry(e.target.value as "ID" | "US" | "SG")} className="h-9 rounded-[7px] border border-[var(--border-subtle)] bg-white px-2.5 text-[12px]">
-                <option value="ID">Indonesia (ID)</option>
-                <option value="US">United States (US)</option>
-                <option value="SG">Singapore (SG)</option>
-              </select>
-              <button type="submit" disabled={creating} className="btn-primary inline-flex h-9 items-center justify-center gap-1.5 text-[12px] font-medium">
-                {creating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Create &amp; fund
-              </button>
-            </form>
-          )}
+          <div className="collapse-grid" data-open={showCreate ? "true" : "false"}>
+            <div className="collapse-inner">
+              <form onSubmit={handleCreate} className="grid grid-cols-2 gap-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-well)] p-4 sm:grid-cols-3">
+                <input value={newId} onChange={(e) => setNewId(e.target.value)} placeholder="ACC-WALLET-09" className="h-9 rounded-[7px] border border-[var(--border-subtle)] bg-white px-2.5 font-mono text-[12px]" required />
+                <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Account name" className="h-9 rounded-[7px] border border-[var(--border-subtle)] bg-white px-2.5 text-[12px]" required />
+                <input type="number" min={0} step="100" value={newInitUsd} onChange={(e) => setNewInitUsd(e.target.value)} placeholder="Initial USD" className="h-9 rounded-[7px] border border-[var(--border-subtle)] bg-white px-2.5 text-[12px] tabular-nums" />
+                <select value={newCat} onChange={(e) => setNewCat(e.target.value as "WALLET" | "MERCHANT")} className="h-9 rounded-[7px] border border-[var(--border-subtle)] bg-white px-2.5 text-[12px]">
+                  <option value="WALLET">Wallet</option>
+                  <option value="MERCHANT">Merchant</option>
+                </select>
+                <select value={newCountry} onChange={(e) => setNewCountry(e.target.value as "ID" | "US" | "SG")} className="h-9 rounded-[7px] border border-[var(--border-subtle)] bg-white px-2.5 text-[12px]">
+                  <option value="ID">Indonesia (ID)</option>
+                  <option value="US">United States (US)</option>
+                  <option value="SG">Singapore (SG)</option>
+                </select>
+                <button type="submit" disabled={creating} className="btn-primary inline-flex h-9 items-center justify-center gap-1.5 text-[12px] font-medium">
+                  {creating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  Create &amp; fund
+                </button>
+              </form>
+            </div>
+          </div>
 
           <div className="table-scroll max-h-[420px] overflow-auto">
             <table className="w-full min-w-[580px] border-collapse text-left text-[12.5px]">

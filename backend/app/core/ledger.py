@@ -32,16 +32,24 @@ ESCROW_ACCOUNT_ID = "ACC-ESCROW"
 # cleanly without `database is locked`, while PostgreSQL relies on row-level FOR UPDATE.
 _sqlite_write_lock = asyncio.Lock()
 
-# Write-versioned cache for `/api/health` so health probes do not scan all ledger lines.
+# Write-versioned cache for fast read snapshots (overview, health, fraud graph, credit summary)
 _tb_cache: dict[str, Any] | None = None
 _tb_cache_version: int = 0
 _ledger_write_version: int = 0
+
+
+def get_read_cache_version() -> int:
+    return _ledger_write_version
 
 
 def invalidate_trial_balance_cache() -> None:
     global _ledger_write_version, _tb_cache
     _ledger_write_version += 1
     _tb_cache = None
+
+
+def invalidate_read_caches() -> None:
+    invalidate_trial_balance_cache()
 
 
 @dataclass

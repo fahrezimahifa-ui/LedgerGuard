@@ -5,12 +5,12 @@ import time
 import uuid
 from collections import defaultdict, deque
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-try:
+if TYPE_CHECKING:
     from redis.asyncio import Redis
-except ImportError:  # pragma: no cover
-    Redis = Any  # type: ignore
+else:
+    Redis = Any
 
 
 # Atomic Redis sliding-window log Lua script (ZREMRANGEBYSCORE + ZCARD + conditional ZADD + PEXPIRE)

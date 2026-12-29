@@ -58,6 +58,7 @@ const RESEARCHOPS_URL = (process.env.NEXT_PUBLIC_RESEARCHOPS_URL ?? "").trim();
 
 export default function HomePage() {
   const [activeTab, setActiveTab] = useState<TabKey>("overview");
+  const [mountedTabs, setMountedTabs] = useState<Set<TabKey>>(() => new Set(["overview"]));
   const [currency, setCurrency] = useState<DisplayCurrency>("USD");
   const [role, setRoleState] = useState<ActorRole>("OPERATOR");
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
@@ -84,15 +85,25 @@ export default function HomePage() {
     }
   }, []);
 
+  const selectTab = useCallback((tab: TabKey) => {
+    setActiveTab(tab);
+    setMountedTabs((prev) => {
+      if (prev.has(tab)) return prev;
+      const next = new Set(prev);
+      next.add(tab);
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     setRoleState(getActorRole());
     if (typeof window !== "undefined") {
       const t = new URLSearchParams(window.location.search).get("tab") ?? "";
-      if (VALID_TABS.has(t)) setActiveTab(t as TabKey);
+      if (VALID_TABS.has(t)) selectTab(t as TabKey);
       urlReadyRef.current = true;
     }
     void refreshOverview();
-  }, [refreshOverview]);
+  }, [refreshOverview, selectTab]);
 
   useEffect(() => {
     if (!urlReadyRef.current || typeof window === "undefined") return;
@@ -150,7 +161,7 @@ export default function HomePage() {
     <>
       <Shell
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={selectTab}
         onPrefetchTab={preloadTab}
         currency={currency}
         onToggleCurrency={setCurrency}
@@ -161,64 +172,76 @@ export default function HomePage() {
         onOpenLab={() => setLabOpen(true)}
         overview={overview}
       >
-        {activeTab === "overview" && (
+        <div className={activeTab === "overview" ? "view-enter" : "hidden"}>
           <OverviewLedgerTab
             overview={overview}
             currency={currency}
             onRefreshAll={refreshOverview}
-            onJumpTab={setActiveTab}
+            onJumpTab={selectTab}
             onOpenLab={() => setLabOpen(true)}
             onNotify={pushToast}
             refreshTick={refreshTick}
           />
+        </div>
+        {mountedTabs.has("accounts") && (
+          <div className={activeTab === "accounts" ? "view-enter" : "hidden"}>
+            <AccountsGlTab
+              currency={currency}
+              fxRate={fxRate}
+              role={role}
+              onRefreshAll={refreshOverview}
+              onNotify={pushToast}
+            />
+          </div>
         )}
-        {activeTab === "accounts" && (
-          <AccountsGlTab
-            currency={currency}
-            fxRate={fxRate}
-            role={role}
-            onRefreshAll={refreshOverview}
-            onNotify={pushToast}
-          />
+        {mountedTabs.has("fraud") && (
+          <div className={activeTab === "fraud" ? "view-enter" : "hidden"}>
+            <FraudGraphTab
+              currency={currency}
+              fxRate={fxRate}
+              role={role}
+              onRefreshAll={refreshOverview}
+              onNotify={pushToast}
+            />
+          </div>
         )}
-        {activeTab === "fraud" && (
-          <FraudGraphTab
-            currency={currency}
-            fxRate={fxRate}
-            role={role}
-            onRefreshAll={refreshOverview}
-            onNotify={pushToast}
-          />
+        {mountedTabs.has("credit") && (
+          <div className={activeTab === "credit" ? "view-enter" : "hidden"}>
+            <CreditRiskTab
+              currency={currency}
+              fxRate={fxRate}
+              onRefreshAll={refreshOverview}
+              onNotify={pushToast}
+            />
+          </div>
         )}
-        {activeTab === "credit" && (
-          <CreditRiskTab
-            currency={currency}
-            fxRate={fxRate}
-            onRefreshAll={refreshOverview}
-            onNotify={pushToast}
-          />
+        {mountedTabs.has("approvals") && (
+          <div className={activeTab === "approvals" ? "view-enter" : "hidden"}>
+            <ApprovalsHoldsTab
+              currency={currency}
+              fxRate={fxRate}
+              role={role}
+              onRefreshAll={refreshOverview}
+              onNotify={pushToast}
+            />
+          </div>
         )}
-        {activeTab === "approvals" && (
-          <ApprovalsHoldsTab
-            currency={currency}
-            fxRate={fxRate}
-            role={role}
-            onRefreshAll={refreshOverview}
-            onNotify={pushToast}
-          />
+        {mountedTabs.has("webhooks") && (
+          <div className={activeTab === "webhooks" ? "view-enter" : "hidden"}>
+            <WebhooksOpsTab onRefreshAll={refreshOverview} onNotify={pushToast} />
+          </div>
         )}
-        {activeTab === "webhooks" && (
-          <WebhooksOpsTab onRefreshAll={refreshOverview} onNotify={pushToast} />
-        )}
-        {activeTab === "integrity" && (
-          <IntegrityExportsTab overview={overview} currency={currency} />
+        {mountedTabs.has("integrity") && (
+          <div className={activeTab === "integrity" ? "view-enter" : "hidden"}>
+            <IntegrityExportsTab overview={overview} currency={currency} />
+          </div>
         )}
       </Shell>
 
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
-        onSelectTab={setActiveTab}
+        onSelectTab={selectTab}
         onOpenLab={() => setLabOpen(true)}
         onRefresh={() => void refreshOverview()}
         finpulseUrl={FINPULSE_URL || undefined}

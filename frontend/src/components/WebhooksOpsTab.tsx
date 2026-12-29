@@ -302,13 +302,15 @@ export default function WebhooksOpsTab({ onRefreshAll, onNotify }: WebhooksOpsTa
             </div>
           </div>
 
-          {showAddEp && (
-            <form onSubmit={handleCreateEp} className="grid grid-cols-1 gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-well)] p-3 sm:grid-cols-[1fr_1fr_auto]">
-              <input value={epName} onChange={(e) => setEpName(e.target.value)} placeholder="Endpoint name" className="h-8 rounded-[6px] border border-[var(--border-subtle)] bg-white px-2.5 text-[12px]" required />
-              <input value={epUrl} onChange={(e) => setEpUrl(e.target.value)} placeholder="internal://sink or https://..." className="h-8 rounded-[6px] border border-[var(--border-subtle)] bg-white px-2.5 font-mono text-[11.5px]" required />
-              <button type="submit" className="btn-primary h-8 px-3 text-[12px] font-medium">Create</button>
-            </form>
-          )}
+          <div className="collapse-grid" data-open={showAddEp ? "true" : "false"}>
+            <div className="collapse-inner">
+              <form onSubmit={handleCreateEp} className="grid grid-cols-1 gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-well)] p-3 sm:grid-cols-[1fr_1fr_auto]">
+                <input value={epName} onChange={(e) => setEpName(e.target.value)} placeholder="Endpoint name" className="h-8 rounded-[6px] border border-[var(--border-subtle)] bg-white px-2.5 text-[12px]" required />
+                <input value={epUrl} onChange={(e) => setEpUrl(e.target.value)} placeholder="internal://sink or https://..." className="h-8 rounded-[6px] border border-[var(--border-subtle)] bg-white px-2.5 font-mono text-[11.5px]" required />
+                <button type="submit" className="btn-primary h-8 px-3 text-[12px] font-medium">Create</button>
+              </form>
+            </div>
+          </div>
 
           <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-[11.5px] text-[var(--text-secondary)]">
             <input type="checkbox" checked={asyncMode} onChange={(e) => setAsyncMode(e.target.checked)} className="h-3.5 w-3.5 accent-[#2563EB]" />

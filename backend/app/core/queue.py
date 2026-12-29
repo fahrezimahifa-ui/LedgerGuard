@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-try:
+if TYPE_CHECKING:
     from redis.asyncio import Redis
-except ImportError:  # pragma: no cover
-    Redis = Any  # type: ignore
+else:
+    Redis = Any
 
 QUEUE_KEY = "ledgerguard:events"
 DLQ_KEY = "ledgerguard:dlq"

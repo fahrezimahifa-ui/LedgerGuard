@@ -16,6 +16,7 @@ import {
 import { API_BASE, type ActorRole, apiFetch, type FraudGraphResponse, type FraudNode, type FraudRuleConfig } from "@/lib/api";
 import { type DisplayCurrency, formatMoneyFromCents, humanizeLabel } from "@/lib/format";
 import { HatchedProgressBar } from "@/components/MicroCharts";
+import { AnimatedNumber } from "@/components/MotionPrimitives";
 
 interface FraudGraphTabProps {
   currency: DisplayCurrency;
@@ -184,12 +185,12 @@ export default function FraudGraphTab({ currency, fxRate, role, onRefreshAll, on
     <div className="space-y-4">
       {/* Asymmetric Focal Topology (8 cols) + Compact Exposure & Account Inspector (4 cols) */}
       <section className="grid grid-cols-1 gap-3 xl:grid-cols-12">
-        {/* Dominant Focal Anchor: NetworkX Transaction Topology */}
+        {/* Dominant Focal Anchor: Transaction Risk Topology */}
         <div className="card-surface flex flex-col overflow-hidden xl:col-span-8">
           <div className="flex flex-col gap-3 border-b border-[var(--border-subtle)] px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0 flex-1">
               <h2 className="text-[15px] font-medium tracking-[-0.015em] text-[var(--text-primary)]">
-                NetworkX transaction topology
+                Transaction risk topology
               </h2>
               <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
                 {graph.summary.total_nodes} monitored accounts, {graph.summary.total_edges} edges. Select any node to inspect centrality.
@@ -220,27 +221,31 @@ export default function FraudGraphTab({ currency, fxRate, role, onRefreshAll, on
             </div>
           </div>
 
-          {rulesOpen && ruleDraft && (
-            <form onSubmit={handleSaveRules} className="grid grid-cols-2 gap-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-well)] px-6 py-3 text-[11.5px] sm:grid-cols-4">
-              <label className="space-y-0.5">
-                <span className="text-[var(--text-muted)]">Smurf min ($)</span>
-                <input type="number" value={Math.round(ruleDraft.smurf_min_cents / 100)} onChange={(e) => setRuleDraft({ ...ruleDraft, smurf_min_cents: Number(e.target.value) * 100 })} className="h-8 w-full rounded-[6px] border border-[var(--border-subtle)] bg-white px-2 tabular-nums" />
-              </label>
-              <label className="space-y-0.5">
-                <span className="text-[var(--text-muted)]">Smurf max ($)</span>
-                <input type="number" value={Math.round(ruleDraft.smurf_max_cents / 100)} onChange={(e) => setRuleDraft({ ...ruleDraft, smurf_max_cents: Number(e.target.value) * 100 })} className="h-8 w-full rounded-[6px] border border-[var(--border-subtle)] bg-white px-2 tabular-nums" />
-              </label>
-              <label className="space-y-0.5">
-                <span className="text-[var(--text-muted)]">Auto-hold score</span>
-                <input type="number" min={20} max={100} value={ruleDraft.auto_hold_score} onChange={(e) => setRuleDraft({ ...ruleDraft, auto_hold_score: Number(e.target.value) })} className="h-8 w-full rounded-[6px] border border-[var(--border-subtle)] bg-white px-2 tabular-nums" />
-              </label>
-              <div className="flex items-end">
-                <button type="submit" disabled={savingRules} className="btn-primary h-8 w-full text-[11.5px] font-medium">
-                  {savingRules ? "Saving…" : "Save & rescan"}
-                </button>
-              </div>
-            </form>
-          )}
+          <div className="collapse-grid" data-open={rulesOpen && !!ruleDraft ? "true" : "false"}>
+            <div className="collapse-inner">
+              {ruleDraft && (
+                <form onSubmit={handleSaveRules} className="grid grid-cols-2 gap-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-well)] px-6 py-3 text-[11.5px] sm:grid-cols-4">
+                  <label className="space-y-0.5">
+                    <span className="text-[var(--text-muted)]">Smurf min ($)</span>
+                    <input type="number" value={Math.round(ruleDraft.smurf_min_cents / 100)} onChange={(e) => setRuleDraft({ ...ruleDraft, smurf_min_cents: Number(e.target.value) * 100 })} className="h-8 w-full rounded-[6px] border border-[var(--border-subtle)] bg-white px-2 tabular-nums" />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[var(--text-muted)]">Smurf max ($)</span>
+                    <input type="number" value={Math.round(ruleDraft.smurf_max_cents / 100)} onChange={(e) => setRuleDraft({ ...ruleDraft, smurf_max_cents: Number(e.target.value) * 100 })} className="h-8 w-full rounded-[6px] border border-[var(--border-subtle)] bg-white px-2 tabular-nums" />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[var(--text-muted)]">Auto-hold score</span>
+                    <input type="number" min={20} max={100} value={ruleDraft.auto_hold_score} onChange={(e) => setRuleDraft({ ...ruleDraft, auto_hold_score: Number(e.target.value) })} className="h-8 w-full rounded-[6px] border border-[var(--border-subtle)] bg-white px-2 tabular-nums" />
+                  </label>
+                  <div className="flex items-end">
+                    <button type="submit" disabled={savingRules} className="btn-primary h-8 w-full text-[11.5px] font-medium">
+                      {savingRules ? "Saving…" : "Save & rescan"}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          </div>
 
           <div className="relative flex-1 bg-[#FAFBFD] px-3 py-2">
             <svg
@@ -305,11 +310,13 @@ export default function FraudGraphTab({ currency, fxRate, role, onRefreshAll, on
                     key={`${edge.source}-${edge.target}`}
                     d={dPath}
                     fill="none"
+                    className={edge.is_cycle ? "fraud-flow-edge" : undefined}
                     stroke={stroke}
                     strokeWidth={edge.is_cycle ? 2.2 : edge.is_smurf || edge.is_mule ? 1.8 : 1.15}
-                    strokeDasharray={edge.is_smurf ? "5 3" : undefined}
+                    strokeDasharray={!edge.is_cycle && edge.is_smurf ? "5 3" : undefined}
                     strokeOpacity={isDimmed ? 0.14 : edge.is_cycle ? 0.92 : 0.72}
                     markerEnd={marker}
+                    style={{ transition: "stroke-opacity 150ms ease" }}
                   />
                 );
               })}
@@ -372,6 +379,31 @@ export default function FraudGraphTab({ currency, fxRate, role, onRefreshAll, on
                 );
               })}
             </svg>
+            {hoveredId && nodeMap.get(hoveredId) && (() => {
+              const hn = nodeMap.get(hoveredId)!;
+              const leftPct = Math.min(72, Math.max(2, (hn.x / 820) * 100 - 8));
+              const topPct = Math.min(74, Math.max(2, (hn.y / 460) * 100 - 18));
+              return (
+                <div
+                  className="pointer-events-none absolute z-10 min-w-[172px] rounded-[9px] border border-[var(--border-subtle)] bg-white/95 px-3 py-2 text-[11px] shadow-md backdrop-blur-xs tabular-nums"
+                  style={{
+                    left: `${leftPct}%`,
+                    top: `${topPct}%`,
+                    transition: "left 135ms cubic-bezier(0.22, 1, 0.36, 1), top 135ms cubic-bezier(0.22, 1, 0.36, 1), opacity 110ms ease",
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-medium text-[var(--text-primary)]">{hn.id}</span>
+                    <span className="font-medium text-[var(--status-danger)]">{hn.risk_score}/100</span>
+                  </div>
+                  <div className="truncate text-[var(--text-muted)]">{hn.name}</div>
+                  <div className="mt-1 flex justify-between text-[var(--text-secondary)]">
+                    <span>PageRank {hn.pagerank.toFixed(3)}</span>
+                    <span>{formatMoneyFromCents(hn.balance_cents, currency, fxRate, true)}</span>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           {/* Integrated Topology Legend + Pattern Counts */}
@@ -405,11 +437,11 @@ export default function FraudGraphTab({ currency, fxRate, role, onRefreshAll, on
                 <span className="text-[12px] font-medium text-[var(--text-muted)]">
                   Flagged graph exposure
                 </span>
-                <div
-                  key={`exp-${currency}-${graph.summary.total_exposure_cents}`}
-                  className="value-swap mt-1 text-[30px] font-light leading-tight tracking-[-0.03em] text-[var(--text-primary)] tabular-nums"
-                >
-                  {formatMoneyFromCents(graph.summary.total_exposure_cents, currency, fxRate, true)}
+                <div className="mt-1 text-[30px] font-light leading-tight tracking-[-0.03em] text-[var(--text-primary)] tabular-nums">
+                  <AnimatedNumber
+                    value={graph.summary.total_exposure_cents}
+                    format={(n) => formatMoneyFromCents(Math.round(n), currency, fxRate, true)}
+                  />
                 </div>
               </div>
               <span className="status-tag bg-[var(--status-danger-bg)] text-[var(--status-danger)] tabular-nums">

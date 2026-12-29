@@ -134,7 +134,7 @@ export default function LabDrawer({ open, onClose, onAfterMutate, onNotify }: La
   return (
     <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label="Chaos and stress lab">
       <div className="backdrop-enter fixed inset-0 bg-slate-900/35 backdrop-blur-[2px]" onClick={onClose} />
-      <aside className="panel-enter relative z-10 flex h-full w-full max-w-[440px] flex-col border-l border-[var(--border-subtle)] bg-white shadow-2xl">
+      <aside className="drawer-enter-right relative z-10 flex h-full w-full max-w-[440px] flex-col border-l border-[var(--border-subtle)] bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-6 py-4">
           <div className="flex items-center gap-2">
             <FlaskConical className="h-4 w-4 text-[var(--accent-cobalt)]" strokeWidth={1.75} />
@@ -207,7 +207,7 @@ export default function LabDrawer({ open, onClose, onAfterMutate, onNotify }: La
               Circular laundering ring injector
             </div>
             <p className="text-[12px] text-[var(--text-secondary)]">
-              Posts a fresh 3-hop loop (<code className="font-mono text-[11px] text-[var(--text-primary)]">MULE-A → B → C → A</code>) via double-entry ledger postings and re-runs NetworkX detection.
+              Posts a fresh 3-hop loop (<code className="font-mono text-[11px] text-[var(--text-primary)]">MULE-A → B → C → A</code>) via double-entry ledger postings and re-runs graph cycle detection.
             </p>
             <button type="button" disabled={ringBusy} onClick={runInjectRing} className="btn-secondary inline-flex h-9 w-full items-center justify-center gap-2 text-[12.5px] font-medium">
               {ringBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <PlusCircle className="h-3.5 w-3.5" />}

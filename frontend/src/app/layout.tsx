@@ -19,7 +19,7 @@ const jetbrains = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "LedgerGuard — Payment Core, Fraud Graph & Credit Risk Console",
   description:
-    "Double-entry ACID payment ledger, NetworkX fraud ring detection, Basel PD/LGD credit underwriting, and HMAC webhook delivery ops console.",
+    "Double-entry ACID payment ledger, graph fraud ring detection, Basel PD/LGD credit underwriting, and HMAC webhook delivery ops console.",
 };
 
 export default function RootLayout({

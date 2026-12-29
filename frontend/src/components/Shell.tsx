@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
@@ -23,6 +23,7 @@ import {
 import type { ActorRole, OverviewResponse } from "@/lib/api";
 import { type DisplayCurrency, formatMoneyFromCents } from "@/lib/format";
 import SegmentedControl from "@/components/SegmentedControl";
+import { useSlidingNavIndicator } from "@/components/MotionPrimitives";
 
 export type TabKey =
   | "overview"
@@ -134,6 +135,11 @@ export default function Shell({
     risk: true,
     ops: true,
   });
+  const desktopNavRef = useRef<HTMLElement | null>(null);
+  const navIndicator = useSlidingNavIndicator(
+    desktopNavRef,
+    `${activeTab}-${collapsed}-${openGroups.ledger}-${openGroups.risk}-${openGroups.ops}`
+  );
 
   useEffect(() => {
     if (!drawerOpen) return;
@@ -177,6 +183,7 @@ export default function Shell({
         key={item.key}
         type="button"
         data-tab={item.key}
+        data-nav-active={!isMobile && isActive ? "true" : undefined}
         title={isCompact ? item.label : undefined}
         onMouseEnter={() => onPrefetchTab?.(item.key)}
         onFocus={() => onPrefetchTab?.(item.key)}
@@ -185,7 +192,7 @@ export default function Shell({
           setDrawerOpen(false);
         }}
         aria-current={isActive ? "page" : undefined}
-        className={`tap-press group relative flex w-full items-center rounded-[8px] text-[13px] cursor-pointer ${
+        className={`tap-press group relative z-10 flex w-full items-center rounded-[8px] text-[13px] cursor-pointer ${
           isMobile ? "min-h-[42px]" : "h-8.5"
         } ${
           isCompact
@@ -195,7 +202,9 @@ export default function Shell({
             : "justify-between px-2.5"
         } ${
           isActive
-            ? "bg-white text-[var(--text-primary)] font-medium shadow-[var(--shadow-nav-pill)] ring-1 ring-slate-900/[0.06]"
+            ? isMobile
+              ? "bg-white text-[var(--text-primary)] font-medium shadow-[var(--shadow-nav-pill)] ring-1 ring-slate-900/[0.06]"
+              : "text-[var(--text-primary)] font-medium"
             : "text-[var(--text-secondary)] font-normal hover:bg-slate-900/[0.04] hover:text-[var(--text-primary)]"
         }`}
       >
@@ -276,9 +285,22 @@ export default function Shell({
           )}
 
           <nav
-            className={`flex-1 overflow-y-auto ${isCompact ? "px-2.5 py-2 space-y-2" : "px-3 py-2 space-y-3.5"}`}
+            ref={!isMobile ? desktopNavRef : undefined}
+            className={`relative flex flex-1 flex-col overflow-y-auto ${isCompact ? "px-2.5 py-2 gap-2" : "px-3 py-2 gap-3.5"}`}
             aria-label="Primary console navigation"
           >
+            {!isMobile && navIndicator.height > 0 && (
+              <span
+                aria-hidden="true"
+                data-ready={navIndicator.ready ? "true" : "false"}
+                className="nav-indicator pointer-events-none absolute top-0 left-0 z-0 rounded-[8px] bg-white shadow-[var(--shadow-nav-pill)] ring-1 ring-slate-900/[0.06]"
+                style={{
+                  width: `${navIndicator.width}px`,
+                  height: `${navIndicator.height}px`,
+                  transform: `translate3d(${navIndicator.left}px, ${navIndicator.top}px, 0)`,
+                }}
+              />
+            )}
             <div>{renderNavButton(OVERVIEW_ITEM, isMobile, false)}</div>
             {NAV_GROUPS.map((group) => {
               const isOpen = openGroups[group.id];
@@ -446,7 +468,7 @@ export default function Shell({
           </div>
         </header>
 
-        <main key={activeTab} className="view-enter mx-auto w-full max-w-[1320px] flex-1 px-4 py-6 sm:px-6">
+        <main className="mx-auto w-full max-w-[1320px] flex-1 px-4 py-6 sm:px-6">
           {children}
         </main>
       </div>

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useId } from "react";
+import React, { useId, useState } from "react";
 
 /**
  * Orbelo-inspired vertical dotted column chart for luminous focal hero cards.
@@ -20,6 +20,7 @@ export const DottedHeroBarChart = React.memo(function DottedHeroBarChart({
   highlightIndex,
   rows = 8,
 }: DottedHeroBarChartProps) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const safeValues = values.length > 0 ? values : [0];
   const maxVal = Math.max(...safeValues, 1);
   const cols = safeValues.length;
@@ -27,24 +28,40 @@ export const DottedHeroBarChart = React.memo(function DottedHeroBarChart({
 
   return (
     <div
-      className="flex w-full items-end justify-between gap-1.5 pt-1"
+      className="relative flex w-full items-end justify-between gap-1.5 pt-2"
       role="img"
       aria-label="Recent posted journal volume distribution"
+      onMouseLeave={() => setHoverIdx(null)}
     >
+      {hoverIdx !== null && labels[hoverIdx] && (
+        <div
+          className="chart-tooltip-glide pointer-events-none absolute -top-7 left-0 z-10 whitespace-nowrap rounded-[6px] bg-slate-950/90 px-2 py-0.5 text-[10.5px] font-medium text-white shadow-md backdrop-blur-xs tabular-nums"
+          style={{
+            transform: `translate3d(${Math.min(72, Math.max(0, (hoverIdx / Math.max(cols - 1, 1)) * 72))}%, 0, 0)`,
+          }}
+        >
+          {labels[hoverIdx]}
+        </div>
+      )}
       {safeValues.map((v, colIdx) => {
         // Gentle sqrt scaling keeps both small transfers and large settlements legible without distorting order
         const normalized = v <= 0 ? 0.12 : Math.sqrt(v / maxVal);
         const litDots = Math.max(2, Math.min(rows, Math.round(normalized * rows)));
         const isPeak = colIdx === activeIdx;
-        const opacity = isPeak
+        const isHovered = colIdx === hoverIdx;
+        const isDimmed = hoverIdx !== null && !isHovered;
+        const opacity = isHovered
+          ? 1
+          : isPeak
           ? 0.98
           : 0.42 + (colIdx / Math.max(cols - 1, 1)) * 0.44;
 
         return (
           <div
             key={colIdx}
-            title={labels[colIdx]}
-            className="flex flex-col-reverse items-center gap-[4px]"
+            onMouseEnter={() => setHoverIdx(colIdx)}
+            className="flex cursor-pointer flex-col-reverse items-center gap-[4px] py-0.5"
+            style={{ opacity: isDimmed ? 0.45 : 1, transition: "opacity 130ms ease" }}
           >
             {Array.from({ length: rows }).map((_, rIdx) => {
               const active = rIdx < litDots;
@@ -53,6 +70,7 @@ export const DottedHeroBarChart = React.memo(function DottedHeroBarChart({
                   key={rIdx}
                   className="micro-dot block h-[5px] w-[5px] rounded-full"
                   style={{
+                    transform: isHovered && active ? "scale(1.22)" : "scale(1)",
                     backgroundColor: active
                       ? `rgba(255, 255, 255, ${opacity.toFixed(2)})`
                       : "rgba(255, 255, 255, 0.14)",

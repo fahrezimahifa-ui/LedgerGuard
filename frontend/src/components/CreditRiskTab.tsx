@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Calculator,
@@ -21,6 +21,7 @@ import {
 import { type DisplayCurrency, formatMoneyFromUsd, humanizeLabel } from "@/lib/format";
 import { HatchedProgressBar } from "@/components/MicroCharts";
 import MetricHelp from "@/components/MetricHelp";
+import { AnimatedNumber, KineticSlider } from "@/components/MotionPrimitives";
 
 interface CreditRiskTabProps {
   currency: DisplayCurrency;
@@ -42,6 +43,7 @@ const DRIVER_SHORT_LABELS: Record<string, string> = {
 };
 
 function DriversSvg({ drivers }: { drivers: CreditScoreResponse["drivers"] }) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const maxAbs = Math.max(0.25, ...drivers.map((d) => Math.abs(d.contribution_log_odds)));
   const W = 460;
   const rowH = 28;
@@ -49,44 +51,73 @@ function DriversSvg({ drivers }: { drivers: CreditScoreResponse["drivers"] }) {
   const labelW = 104;
   const chartW = W - labelW - 56;
   const midX = labelW + chartW / 2;
+  const active = hoverIdx !== null ? drivers[hoverIdx] : null;
 
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label="Additive log-odds risk driver contributions">
-      <line x1={midX} y1={4} x2={midX} y2={H - 18} stroke="#CBD5E1" strokeWidth="1" />
-      <text x={labelW} y={H - 4} fontSize="10" fill="#64748B">Lower PD</text>
-      <text x={midX} y={H - 4} textAnchor="middle" fontSize="10" fill="#64748B">0.00</text>
-      <text x={labelW + chartW} y={H - 4} textAnchor="end" fontSize="10" fill="#64748B">Higher PD</text>
-      {drivers.map((d, idx) => {
-        const y = idx * rowH + 8;
-        const val = d.contribution_log_odds;
-        const barW = Math.max(2, (Math.abs(val) / maxAbs) * (chartW / 2));
-        const x = val >= 0 ? midX : midX - barW;
-        const fill = val >= 0 ? "#BE123C" : "#047857";
-        return (
-          <g key={d.feature}>
-            <text x={labelW - 8} y={y + 13} textAnchor="end" fontSize="11" fill="#334155">
-              {DRIVER_SHORT_LABELS[d.feature] ?? d.label}
-            </text>
-            <rect x={x} y={y + 2} width={barW} height={15} rx={3} fill={fill} opacity={0.9}>
-              <title>{`${d.label}: ${val >= 0 ? "+" : ""}${val.toFixed(3)} log-odds (${d.contribution_bps} bps)`}</title>
-            </rect>
-            <text
-              x={val >= 0 ? midX + barW + 5 : midX - barW - 5}
-              y={y + 13}
-              textAnchor={val >= 0 ? "start" : "end"}
-              fontSize="10"
-              fill="#64748B"
+    <div className="relative" onMouseLeave={() => setHoverIdx(null)}>
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full select-none" role="img" aria-label="Additive log-odds risk driver contributions">
+        <line x1={midX} y1={4} x2={midX} y2={H - 18} stroke="#CBD5E1" strokeWidth="1" />
+        <text x={labelW} y={H - 4} fontSize="10" fill="#64748B">Lower PD</text>
+        <text x={midX} y={H - 4} textAnchor="middle" fontSize="10" fill="#64748B">0.00</text>
+        <text x={labelW + chartW} y={H - 4} textAnchor="end" fontSize="10" fill="#64748B">Higher PD</text>
+        {drivers.map((d, idx) => {
+          const y = idx * rowH + 8;
+          const val = d.contribution_log_odds;
+          const barW = Math.max(3, (Math.abs(val) / maxAbs) * (chartW / 2));
+          const x = val >= 0 ? midX : midX - barW;
+          const fill = val >= 0 ? "#BE123C" : "#047857";
+          const dimmed = hoverIdx !== null && hoverIdx !== idx;
+          return (
+            <g
+              key={d.feature}
+              onMouseEnter={() => setHoverIdx(idx)}
+              style={{ cursor: "pointer", opacity: dimmed ? 0.36 : 1, transition: "opacity 130ms ease" }}
             >
-              {val >= 0 ? "+" : ""}{val.toFixed(2)}
-            </text>
-          </g>
-        );
-      })}
-    </svg>
+              <rect x={0} y={y - 2} width={W} height={rowH} fill="transparent" />
+              <text x={labelW - 8} y={y + 13} textAnchor="end" fontSize="11" fill="#334155">
+                {DRIVER_SHORT_LABELS[d.feature] ?? d.label}
+              </text>
+              <rect
+                className="chart-bar-x"
+                x={x}
+                y={y + 2}
+                width={barW}
+                height={15}
+                rx={3.5}
+                fill={fill}
+                opacity={0.92}
+              />
+              <text
+                x={val >= 0 ? midX + barW + 5 : midX - barW - 5}
+                y={y + 13}
+                textAnchor={val >= 0 ? "start" : "end"}
+                fontSize="10"
+                fill="#64748B"
+                className="tabular-nums"
+              >
+                {val >= 0 ? "+" : ""}{val.toFixed(2)}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+      {active && hoverIdx !== null && (
+        <div
+          className="chart-tooltip-glide pointer-events-none absolute right-2 top-0 z-10 rounded-[8px] border border-[var(--border-subtle)] bg-white/95 px-2.5 py-1.5 text-[11px] shadow-md backdrop-blur-xs tabular-nums"
+          style={{ transform: `translate3d(0, ${Math.max(0, hoverIdx * 24 - 4)}px, 0)` }}
+        >
+          <div className="font-medium text-[var(--text-primary)]">{active.label}</div>
+          <div className={active.contribution_log_odds >= 0 ? "text-[var(--status-danger)]" : "text-[var(--status-ok)]"}>
+            {active.contribution_log_odds >= 0 ? "+" : ""}{active.contribution_log_odds.toFixed(3)} log-odds ({active.contribution_bps} bps)
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
 function CalibrationSvg({ data }: { data: CreditSummaryResponse["calibration_curve"] }) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const W = 460;
   const H = 220;
   const padL = 42;
@@ -99,41 +130,87 @@ function CalibrationSvg({ data }: { data: CreditSummaryResponse["calibration_cur
   const lineD = data
     .map((d, i) => `${i === 0 ? "M" : "L"}${x(d.predicted_pct).toFixed(1)},${y(d.observed_pct).toFixed(1)}`)
     .join(" ");
+  const active = hoverIdx !== null ? data[hoverIdx] : null;
 
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label="PD calibration curve against ideal diagonal">
-      {[0, 0.25, 0.5, 0.75, 1].map((t) => {
-        const v = t * maxVal;
-        const yy = y(v);
-        return (
-          <g key={t}>
-            <line x1={padL} y1={yy} x2={W - padR} y2={yy} stroke="#E2E8F0" strokeDasharray="3 3" />
-            <text x={padL - 6} y={yy + 3.5} textAnchor="end" fontSize="10" fill="#64748B">
+    <div className="relative" onMouseLeave={() => setHoverIdx(null)}>
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full select-none" role="img" aria-label="PD calibration curve against ideal diagonal">
+        {[0, 0.25, 0.5, 0.75, 1].map((t) => {
+          const v = t * maxVal;
+          const yy = y(v);
+          return (
+            <g key={t}>
+              <line x1={padL} y1={yy} x2={W - padR} y2={yy} stroke="#E2E8F0" strokeDasharray="3 3" />
+              <text x={padL - 6} y={yy + 3.5} textAnchor="end" fontSize="10" fill="#64748B" className="tabular-nums">
+                {v.toFixed(0)}%
+              </text>
+            </g>
+          );
+        })}
+        {[0, 0.25, 0.5, 0.75, 1].map((t) => {
+          const v = t * maxVal;
+          return (
+            <text key={t} x={x(v)} y={H - 12} textAnchor="middle" fontSize="10" fill="#64748B" className="tabular-nums">
               {v.toFixed(0)}%
             </text>
-          </g>
-        );
-      })}
-      {[0, 0.25, 0.5, 0.75, 1].map((t) => {
-        const v = t * maxVal;
-        return (
-          <text key={t} x={x(v)} y={H - 12} textAnchor="middle" fontSize="10" fill="#64748B">
-            {v.toFixed(0)}%
-          </text>
-        );
-      })}
-      <line x1={x(0)} y1={y(0)} x2={x(maxVal)} y2={y(maxVal)} stroke="#94A3B8" strokeWidth="1.25" strokeDasharray="4 4" />
-      <path d={lineD} fill="none" stroke="#0F172A" strokeWidth="2.2" />
-      {data.map((d, i) => (
-        <circle key={i} cx={x(d.predicted_pct)} cy={y(d.observed_pct)} r={3.8} fill="#0F172A" stroke="#FFFFFF" strokeWidth="1.5">
-          <title>{`Decile ${i + 1}: Pred ${d.predicted_pct.toFixed(2)}% vs Observed ${d.observed_pct.toFixed(2)}% (n=${d.count})`}</title>
-        </circle>
-      ))}
-    </svg>
+          );
+        })}
+        <line x1={x(0)} y1={y(0)} x2={x(maxVal)} y2={y(maxVal)} stroke="#94A3B8" strokeWidth="1.25" strokeDasharray="4 4" />
+        <path className="chart-line-draw" d={lineD} fill="none" stroke="#0F172A" strokeWidth="2.2" strokeLinejoin="round" />
+        {active && (
+          <line
+            x1={x(active.predicted_pct)}
+            x2={x(active.predicted_pct)}
+            y1={padT}
+            y2={H - padB}
+            stroke="#2563EB"
+            strokeOpacity="0.28"
+            strokeDasharray="3 3"
+          />
+        )}
+        {data.map((d, i) => {
+          const isH = hoverIdx === i;
+          return (
+            <g key={i} onMouseEnter={() => setHoverIdx(i)} style={{ cursor: "pointer" }}>
+              <circle cx={x(d.predicted_pct)} cy={y(d.observed_pct)} r={12} fill="transparent" />
+              <circle
+                className="chart-dot-pop"
+                style={{ ["--i" as string]: i }}
+                cx={x(d.predicted_pct)}
+                cy={y(d.observed_pct)}
+                r={isH ? 5.6 : 3.8}
+                fill={isH ? "#2563EB" : "#0F172A"}
+                stroke="#FFFFFF"
+                strokeWidth="1.5"
+              />
+            </g>
+          );
+        })}
+      </svg>
+      {active && hoverIdx !== null && (
+        <div
+          className="chart-tooltip-glide pointer-events-none absolute left-2 top-2 z-10 min-w-[156px] rounded-[9px] border border-[var(--border-subtle)] bg-white/95 px-3 py-2 text-[11px] shadow-md backdrop-blur-xs tabular-nums"
+          style={{
+            transform: `translate3d(${Math.min(220, Math.max(0, (active.predicted_pct / maxVal) * 240))}px, 0, 0)`,
+          }}
+        >
+          <div className="font-medium text-[var(--text-primary)]">Decile {hoverIdx + 1} (n={active.count})</div>
+          <div className="mt-1 flex justify-between gap-3 text-[var(--text-secondary)]">
+            <span>Predicted</span>
+            <span className="font-medium text-[var(--text-primary)]">{active.predicted_pct.toFixed(2)}%</span>
+          </div>
+          <div className="flex justify-between gap-3 text-[var(--text-secondary)]">
+            <span>Observed</span>
+            <span className="font-medium text-[var(--accent-cobalt)]">{active.observed_pct.toFixed(2)}%</span>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
 function PsiDriftSvg({ buckets }: { buckets: CreditSummaryResponse["psi"]["buckets"] }) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const W = 460;
   const H = 220;
   const padL = 36;
@@ -143,42 +220,87 @@ function PsiDriftSvg({ buckets }: { buckets: CreditSummaryResponse["psi"]["bucke
   const maxPct = Math.max(18, ...buckets.flatMap((b) => [b.baseline_pct, b.recent_pct]));
   const slotW = (W - padL - padR) / Math.max(1, buckets.length);
   const barW = Math.max(4, slotW * 0.34);
+  const active = hoverIdx !== null ? buckets[hoverIdx] : null;
 
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label="Population stability index distribution shift">
-      {[0, 0.33, 0.66, 1].map((t) => {
-        const v = t * maxPct;
-        const yy = H - padB - t * (H - padT - padB);
-        return (
-          <g key={t}>
-            <line x1={padL} y1={yy} x2={W - padR} y2={yy} stroke="#E2E8F0" strokeDasharray="3 3" />
-            <text x={padL - 5} y={yy + 3.5} textAnchor="end" fontSize="10" fill="#64748B">
-              {v.toFixed(0)}%
-            </text>
-          </g>
-        );
-      })}
-      {buckets.map((b, i) => {
-        const cx = padL + i * slotW + slotW / 2;
-        const hBase = (b.baseline_pct / maxPct) * (H - padT - padB);
-        const hRec = (b.recent_pct / maxPct) * (H - padT - padB);
-        return (
-          <g key={b.bucket}>
-            <rect x={cx - barW - 1} y={H - padB - hBase} width={barW} height={hBase} rx={2.5} fill="#CBD5E1">
-              <title>{`${b.bucket} Baseline: ${b.baseline_pct.toFixed(1)}%`}</title>
-            </rect>
-            <rect x={cx + 1} y={H - padB - hRec} width={barW} height={hRec} rx={2.5} fill="#2563EB">
-              <title>{`${b.bucket} Recent: ${b.recent_pct.toFixed(1)}% (PSI +${b.psi_contribution})`}</title>
-            </rect>
-            {i % 2 === 0 && (
-              <text x={cx} y={H - 12} textAnchor="middle" fontSize="9" fill="#64748B">
-                {b.bucket.split("–")[0]}
+    <div className="relative" onMouseLeave={() => setHoverIdx(null)}>
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full select-none" role="img" aria-label="Population stability index distribution shift">
+        {[0, 0.33, 0.66, 1].map((t) => {
+          const v = t * maxPct;
+          const yy = H - padB - t * (H - padT - padB);
+          return (
+            <g key={t}>
+              <line x1={padL} y1={yy} x2={W - padR} y2={yy} stroke="#E2E8F0" strokeDasharray="3 3" />
+              <text x={padL - 5} y={yy + 3.5} textAnchor="end" fontSize="10" fill="#64748B" className="tabular-nums">
+                {v.toFixed(0)}%
               </text>
-            )}
-          </g>
-        );
-      })}
-    </svg>
+            </g>
+          );
+        })}
+        {buckets.map((b, i) => {
+          const cx = padL + i * slotW + slotW / 2;
+          const hBase = (b.baseline_pct / maxPct) * (H - padT - padB);
+          const hRec = (b.recent_pct / maxPct) * (H - padT - padB);
+          const dimmed = hoverIdx !== null && hoverIdx !== i;
+          return (
+            <g
+              key={b.bucket}
+              onMouseEnter={() => setHoverIdx(i)}
+              style={{ cursor: "pointer", opacity: dimmed ? 0.38 : 1, transition: "opacity 130ms ease" }}
+            >
+              <rect x={cx - slotW / 2} y={padT} width={slotW} height={H - padT - padB} fill="transparent" />
+              <rect
+                className="chart-bar-y"
+                style={{ ["--i" as string]: i }}
+                x={cx - barW - 1}
+                y={H - padB - hBase}
+                width={barW}
+                height={hBase}
+                rx={2.5}
+                fill="#CBD5E1"
+              />
+              <rect
+                className="chart-bar-y"
+                style={{ ["--i" as string]: i + 1 }}
+                x={cx + 1}
+                y={H - padB - hRec}
+                width={barW}
+                height={hRec}
+                rx={2.5}
+                fill="#2563EB"
+              />
+              {i % 2 === 0 && (
+                <text x={cx} y={H - 12} textAnchor="middle" fontSize="9" fill="#64748B">
+                  {b.bucket.split("–")[0]}
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+      {active && hoverIdx !== null && (
+        <div
+          className="chart-tooltip-glide pointer-events-none absolute left-2 top-2 z-10 min-w-[154px] rounded-[9px] border border-[var(--border-subtle)] bg-white/95 px-3 py-2 text-[11px] shadow-md backdrop-blur-xs tabular-nums"
+          style={{
+            transform: `translate3d(${Math.min(220, Math.max(0, (hoverIdx / Math.max(buckets.length - 1, 1)) * 220))}px, 0, 0)`,
+          }}
+        >
+          <div className="font-medium text-[var(--text-primary)]">PD bucket {active.bucket}</div>
+          <div className="mt-1 flex justify-between gap-3 text-[var(--text-secondary)]">
+            <span>Baseline</span>
+            <span>{active.baseline_pct.toFixed(1)}%</span>
+          </div>
+          <div className="flex justify-between gap-3 text-[var(--accent-cobalt)]">
+            <span>Recent</span>
+            <span className="font-medium">{active.recent_pct.toFixed(1)}%</span>
+          </div>
+          <div className="mt-0.5 flex justify-between gap-3 border-t border-[var(--border-subtle)] pt-0.5 text-[var(--text-muted)]">
+            <span>PSI contrib</span>
+            <span>+{active.psi_contribution}</span>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -212,11 +334,18 @@ export default function CreditRiskTab({ currency, fxRate, onRefreshAll, onNotify
   const [bGrade, setBGrade] = useState("ALL");
   const [borrowers, setBorrowers] = useState<CreditSummaryResponse["top_borrowers"]>([]);
 
+  const scoreAbortRef = useRef<AbortController | null>(null);
+  const policyAbortRef = useRef<AbortController | null>(null);
+
   const runScore = useCallback(async () => {
+    scoreAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    scoreAbortRef.current = ctrl;
     setScoring(true);
     try {
       const res = await apiFetch<CreditScoreResponse>("/api/credit/score", {
         method: "POST",
+        signal: ctrl.signal,
         body: JSON.stringify({
           segment,
           annual_income_usd: income,
@@ -232,7 +361,7 @@ export default function CreditRiskTab({ currency, fxRate, onRefreshAll, onNotify
     } catch {
       // keep prior
     } finally {
-      setScoring(false);
+      if (scoreAbortRef.current === ctrl) setScoring(false);
     }
   }, [segment, income, loanAmt, dti, util, historyMo, delinq, cbBps]);
 
@@ -255,16 +384,20 @@ export default function CreditRiskTab({ currency, fxRate, onRefreshAll, onNotify
 
   // Debounced live slider scoring
   useEffect(() => {
-    const t = window.setTimeout(() => void runScore(), 140);
+    const t = window.setTimeout(() => void runScore(), 75);
     return () => window.clearTimeout(t);
   }, [runScore]);
 
   // Debounced macro policy simulation
   useEffect(() => {
     const t = window.setTimeout(async () => {
+      policyAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      policyAbortRef.current = ctrl;
       try {
         const res = await apiFetch<PolicySimResult>("/api/credit/policy-simulate", {
           method: "POST",
+          signal: ctrl.signal,
           body: JSON.stringify({
             pd_cutoff_pct: cutoffPct,
             macro_pd_multiplier: macroMult,
@@ -275,7 +408,7 @@ export default function CreditRiskTab({ currency, fxRate, onRefreshAll, onNotify
       } catch {
         // ignore
       }
-    }, 120);
+    }, 65);
     return () => window.clearTimeout(t);
   }, [cutoffPct, macroMult, lgdShift]);
 
@@ -505,36 +638,20 @@ export default function CreditRiskTab({ currency, fxRate, onRefreshAll, onNotify
                 { label: "Credit history", val: `${historyMo} mo`, min: 3, max: 180, step: 3, raw: historyMo, set: setHistoryMo },
                 { label: "Delinquencies (24m)", val: String(delinq), min: 0, max: 6, step: 1, raw: delinq, set: setDelinq },
               ].map((s) => (
-                <label key={s.label} className="block space-y-1">
+                <label key={s.label} className="block space-y-1.5">
                   <div className="flex justify-between">
                     <span className="text-[var(--text-secondary)]">{s.label}</span>
                     <span className="font-medium text-[var(--text-primary)] tabular-nums">{s.val}</span>
                   </div>
-                  <input
-                    type="range"
-                    min={s.min}
-                    max={s.max}
-                    step={s.step}
-                    value={s.raw}
-                    onChange={(e) => s.set(Number(e.target.value))}
-                    className="h-1.5 w-full cursor-pointer accent-[#0F172A]"
-                  />
+                  <KineticSlider min={s.min} max={s.max} step={s.step} value={s.raw} onChange={s.set} ariaLabel={s.label} />
                 </label>
               ))}
-              <label className="col-span-2 block space-y-1">
+              <label className="col-span-2 block space-y-1.5">
                 <div className="flex justify-between">
                   <span className="text-[var(--text-secondary)]">Chargeback rate</span>
                   <span className="font-medium text-[var(--text-primary)] tabular-nums">{cbBps} bps</span>
                 </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={250}
-                  step={5}
-                  value={cbBps}
-                  onChange={(e) => setCbBps(Number(e.target.value))}
-                  className="h-1.5 w-full cursor-pointer accent-[#0F172A]"
-                />
+                <KineticSlider min={0} max={250} step={5} value={cbBps} onChange={setCbBps} ariaLabel="Chargeback rate" />
               </label>
             </div>
           </div>
@@ -548,17 +665,27 @@ export default function CreditRiskTab({ currency, fxRate, onRefreshAll, onNotify
                       <span>Calibrated PD</span>
                       {scoring && <Loader2 className="h-3 w-3 animate-spin" />}
                     </div>
-                    <div className="mt-1 text-[22px] font-normal tabular-nums">{scoreResult.pd_pct.toFixed(2)}%</div>
-                    <div className="text-[11px] text-[var(--text-muted)] tabular-nums">HGB {scoreResult.challenger_pd_pct.toFixed(2)}%</div>
+                    <div className="mt-1 text-[22px] font-normal tabular-nums">
+                      <AnimatedNumber value={scoreResult.pd_pct} format={(n) => `${n.toFixed(2)}%`} durationMs={200} />
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                      HGB <AnimatedNumber value={scoreResult.challenger_pd_pct} format={(n) => `${n.toFixed(2)}%`} durationMs={200} />
+                    </div>
                   </div>
                   <div className="p-3.5">
                     <div className="text-[11px] text-[var(--text-muted)]">LGD / EAD</div>
-                    <div className="mt-1 text-[22px] font-normal tabular-nums">{scoreResult.lgd_pct.toFixed(0)}%</div>
-                    <div className="text-[11px] text-[var(--text-muted)] tabular-nums">{formatMoneyFromUsd(scoreResult.ead_usd, currency, fxRate, true)}</div>
+                    <div className="mt-1 text-[22px] font-normal tabular-nums">
+                      <AnimatedNumber value={scoreResult.lgd_pct} format={(n) => `${n.toFixed(0)}%`} durationMs={200} />
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                      <AnimatedNumber value={scoreResult.ead_usd} format={(n) => formatMoneyFromUsd(n, currency, fxRate, true)} durationMs={200} />
+                    </div>
                   </div>
                   <div className="p-3.5">
                     <div className="text-[11px] text-[var(--text-muted)]">Expected loss</div>
-                    <div className="mt-1 text-[22px] font-normal tabular-nums">{formatMoneyFromUsd(scoreResult.expected_loss_usd, currency, fxRate)}</div>
+                    <div className="mt-1 text-[22px] font-normal tabular-nums">
+                      <AnimatedNumber value={scoreResult.expected_loss_usd} format={(n) => formatMoneyFromUsd(n, currency, fxRate)} durationMs={200} />
+                    </div>
                     <div className="text-[11px] text-[var(--text-muted)]">PD × LGD × EAD</div>
                   </div>
                   <div className="p-3.5">
@@ -624,18 +751,18 @@ export default function CreditRiskTab({ currency, fxRate, onRefreshAll, onNotify
           <h3 className="text-[14.5px] font-medium text-[var(--text-primary)]">Policy cutoff &amp; macro stress simulator</h3>
         </div>
         <div className="mt-4 grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <div className="space-y-3 text-[12px] lg:col-span-5">
-            <label className="block space-y-1">
+          <div className="space-y-3.5 text-[12px] lg:col-span-5">
+            <label className="block space-y-1.5">
               <div className="flex justify-between"><span>Auto-approve PD cutoff</span><span className="font-medium tabular-nums">{cutoffPct}%</span></div>
-              <input type="range" min={4} max={60} step={2} value={cutoffPct} onChange={(e) => setCutoffPct(Number(e.target.value))} className="h-1.5 w-full cursor-pointer accent-[#0F172A]" />
+              <KineticSlider min={4} max={60} step={2} value={cutoffPct} onChange={setCutoffPct} fillColor="#0F172A" ariaLabel="Auto-approve PD cutoff" />
             </label>
-            <label className="block space-y-1">
+            <label className="block space-y-1.5">
               <div className="flex justify-between"><span>Macro PD stress multiplier</span><span className="font-medium tabular-nums">{macroMult.toFixed(2)}x</span></div>
-              <input type="range" min={0.8} max={2.5} step={0.05} value={macroMult} onChange={(e) => setMacroMult(Number(e.target.value))} className="h-1.5 w-full cursor-pointer accent-[#BE123C]" />
+              <KineticSlider min={0.8} max={2.5} step={0.05} value={macroMult} onChange={setMacroMult} fillColor="#BE123C" ariaLabel="Macro PD stress multiplier" />
             </label>
-            <label className="block space-y-1">
+            <label className="block space-y-1.5">
               <div className="flex justify-between"><span>Collateral LGD shock</span><span className="font-medium tabular-nums">+{lgdShift} pp</span></div>
-              <input type="range" min={0} max={25} step={1} value={lgdShift} onChange={(e) => setLgdShift(Number(e.target.value))} className="h-1.5 w-full cursor-pointer accent-[#B45309]" />
+              <KineticSlider min={0} max={25} step={1} value={lgdShift} onChange={setLgdShift} fillColor="#B45309" ariaLabel="Collateral LGD shock" />
             </label>
           </div>
 
@@ -643,22 +770,30 @@ export default function CreditRiskTab({ currency, fxRate, onRefreshAll, onNotify
             <div className="inner-well grid grid-cols-2 divide-x divide-y divide-[var(--border-subtle)] sm:grid-cols-4 sm:divide-y-0 lg:col-span-7">
               <div className="p-4">
                 <div className="text-[11px] text-[var(--text-muted)]">Approval rate</div>
-                <div className="mt-1 text-[22px] font-normal tabular-nums">{policySim.approval_rate_pct.toFixed(1)}%</div>
+                <div className="mt-1 text-[22px] font-normal tabular-nums">
+                  <AnimatedNumber value={policySim.approval_rate_pct} format={(n) => `${n.toFixed(1)}%`} durationMs={200} />
+                </div>
                 <div className="text-[11px] text-[var(--text-muted)] tabular-nums">{policySim.approved_borrowers.toLocaleString()} loans</div>
               </div>
               <div className="p-4">
                 <div className="text-[11px] text-[var(--text-muted)]">Approved EAD</div>
-                <div className="mt-1 text-[22px] font-normal tabular-nums">{formatMoneyFromUsd(policySim.approved_ead_usd, currency, fxRate, true)}</div>
+                <div className="mt-1 text-[22px] font-normal tabular-nums">
+                  <AnimatedNumber value={policySim.approved_ead_usd} format={(n) => formatMoneyFromUsd(n, currency, fxRate, true)} durationMs={200} />
+                </div>
                 <div className="text-[11px] text-[var(--text-muted)] tabular-nums">of {formatMoneyFromUsd(policySim.total_ead_usd, currency, fxRate, true)}</div>
               </div>
               <div className="p-4">
                 <div className="text-[11px] text-[var(--text-muted)]">EL reduction</div>
-                <div className="mt-1 text-[22px] font-normal text-[var(--status-ok)] tabular-nums">{policySim.el_reduction_pct.toFixed(1)}%</div>
+                <div className="mt-1 text-[22px] font-normal text-[var(--status-ok)] tabular-nums">
+                  <AnimatedNumber value={policySim.el_reduction_pct} format={(n) => `${n.toFixed(1)}%`} durationMs={200} />
+                </div>
                 <div className="text-[11px] text-[var(--text-muted)] tabular-nums">{policySim.approved_el_rate_bps.toFixed(0)} bps book</div>
               </div>
               <div className="p-4">
                 <div className="text-[11px] text-[var(--text-muted)]">Defaults blocked</div>
-                <div className="mt-1 text-[22px] font-normal tabular-nums">{policySim.defaults_captured_pct.toFixed(1)}%</div>
+                <div className="mt-1 text-[22px] font-normal tabular-nums">
+                  <AnimatedNumber value={policySim.defaults_captured_pct} format={(n) => `${n.toFixed(1)}%`} durationMs={200} />
+                </div>
                 <div className="text-[11px] text-[var(--text-muted)]">Stressed EL {formatMoneyFromUsd(policySim.stressed_portfolio_el_usd, currency, fxRate, true)}</div>
               </div>
             </div>

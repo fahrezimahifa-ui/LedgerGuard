@@ -41,6 +41,7 @@ import {
   HatchedProgressBar,
   MicroTickSparkline,
 } from "@/components/MicroCharts";
+import { AnimatedNumber } from "@/components/MotionPrimitives";
 import SegmentedControl from "@/components/SegmentedControl";
 
 const FILTER_OPTIONS = [
@@ -314,12 +315,11 @@ export default function OverviewLedgerTab({
             </div>
 
             <div className="mt-2 flex min-h-[60px] flex-wrap items-baseline gap-x-3 gap-y-1 sm:min-h-[44px]">
-              <span
-                key={`hero-${currency}-${kpis?.processed_volume_cents ?? 0}`}
-                className="value-swap text-[32px] font-light leading-none tracking-[-0.035em] text-white tabular-nums sm:text-[40px]"
-              >
-                {formatMoneyFromCents(kpis?.processed_volume_cents ?? 0, currency, fx)}
-              </span>
+              <AnimatedNumber
+                value={kpis?.processed_volume_cents ?? 0}
+                format={(n) => formatMoneyFromCents(Math.round(n), currency, fx)}
+                className="text-[32px] font-light leading-none tracking-[-0.035em] text-white tabular-nums sm:text-[40px]"
+              />
               <span className="text-[12.5px] font-normal text-white/75 tabular-nums">
                 {kpis?.posted_transfers_count ?? 0} balanced entries
               </span>
@@ -356,11 +356,11 @@ export default function OverviewLedgerTab({
                   ACC-FEE-REV
                 </span>
               </div>
-              <div
-                key={`fee-${currency}-${kpis?.fee_revenue_cents ?? 0}`}
-                className="value-swap mt-2 text-[24px] font-normal leading-tight tracking-[-0.025em] text-[var(--text-primary)] tabular-nums"
-              >
-                {formatMoneyFromCents(kpis?.fee_revenue_cents ?? 0, currency, fx)}
+              <div className="mt-2 text-[24px] font-normal leading-tight tracking-[-0.025em] text-[var(--text-primary)] tabular-nums">
+                <AnimatedNumber
+                  value={kpis?.fee_revenue_cents ?? 0}
+                  format={(n) => formatMoneyFromCents(Math.round(n), currency, fx)}
+                />
               </div>
             </div>
 
@@ -381,11 +381,11 @@ export default function OverviewLedgerTab({
                   <span className="tabular-nums">{kpis?.open_fraud_alerts ?? 0} rings</span>
                 </span>
               </div>
-              <div
-                key={`fraud-${currency}-${kpis?.fraud_exposure_cents ?? 0}`}
-                className="value-swap mt-2 text-[24px] font-normal leading-tight tracking-[-0.025em] text-[var(--text-primary)] tabular-nums"
-              >
-                {formatMoneyFromCents(kpis?.fraud_exposure_cents ?? 0, currency, fx)}
+              <div className="mt-2 text-[24px] font-normal leading-tight tracking-[-0.025em] text-[var(--text-primary)] tabular-nums">
+                <AnimatedNumber
+                  value={kpis?.fraud_exposure_cents ?? 0}
+                  format={(n) => formatMoneyFromCents(Math.round(n), currency, fx)}
+                />
               </div>
             </div>
 
@@ -402,11 +402,11 @@ export default function OverviewLedgerTab({
                   Basel expected loss (5,000 loans)
                 </span>
                 <div className="mt-1.5 flex flex-wrap items-baseline gap-2">
-                  <span
-                    key={`el-${currency}`}
-                    className="value-swap text-[24px] font-normal leading-tight tracking-[-0.025em] text-[var(--text-primary)] tabular-nums"
-                  >
-                    {formatMoneyFromUsd(kpis?.portfolio_expected_loss_usd ?? 0, currency, fx, true)}
+                  <span className="text-[24px] font-normal leading-tight tracking-[-0.025em] text-[var(--text-primary)] tabular-nums">
+                    <AnimatedNumber
+                      value={kpis?.portfolio_expected_loss_usd ?? 0}
+                      format={(n) => formatMoneyFromUsd(n, currency, fx, true)}
+                    />
                   </span>
                   <span className="text-[12px] text-[var(--text-muted)] tabular-nums">
                     {kpis?.expected_loss_rate_bps ?? 0} bps on{" "}
@@ -910,60 +910,64 @@ export default function OverviewLedgerTab({
                         </td>
                       </tr>
 
-                      {isOpen && (
-                        <tr className="panel-enter bg-[var(--bg-well)]/60">
-                          <td colSpan={7} className="px-6 py-4">
-                            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 text-[11.5px] text-[var(--text-muted)]">
-                              <span>
-                                Journal ID{" "}
-                                <span className="ml-1 font-mono text-[var(--text-primary)]">{entry.id}</span>
-                              </span>
-                              <span>
-                                Idempotency key{" "}
-                                <span className="ml-1 font-mono text-[var(--text-primary)]">
-                                  {entry.idempotency_key || "none"}
-                                </span>
-                              </span>
+                      <tr className="bg-[var(--bg-well)]/60">
+                        <td colSpan={7} className="p-0">
+                          <div className="collapse-grid" data-open={isOpen ? "true" : "false"}>
+                            <div className="collapse-inner">
+                              <div className="px-6 py-4">
+                                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 text-[11.5px] text-[var(--text-muted)]">
+                                  <span>
+                                    Journal ID{" "}
+                                    <span className="ml-1 font-mono text-[var(--text-primary)]">{entry.id}</span>
+                                  </span>
+                                  <span>
+                                    Idempotency key{" "}
+                                    <span className="ml-1 font-mono text-[var(--text-primary)]">
+                                      {entry.idempotency_key || "none"}
+                                    </span>
+                                  </span>
+                                </div>
+                                <table className="w-full border-t border-[var(--border-subtle)] text-left text-[12px]">
+                                  <thead>
+                                    <tr className="border-b border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-muted)]">
+                                      <th className="py-2 pr-3">Account GL</th>
+                                      <th className="px-3 py-2">Direction</th>
+                                      <th className="px-3 py-2 text-right">Amount</th>
+                                      <th className="py-2 pl-3 text-right">Balance after</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-[var(--border-subtle)] tabular-nums">
+                                    {entry.lines.map((line, idx) => (
+                                      <tr key={idx}>
+                                        <td className="py-2 pr-3 font-mono text-[var(--text-primary)]">
+                                          {line.account_id}
+                                        </td>
+                                        <td className="px-3 py-2">
+                                          <span
+                                            className={`font-medium ${
+                                              line.direction === "DEBIT"
+                                                ? "text-[var(--status-danger)]"
+                                                : "text-[var(--status-ok)]"
+                                            }`}
+                                          >
+                                            {line.direction}
+                                          </span>
+                                        </td>
+                                        <td className="px-3 py-2 text-right font-medium text-[var(--text-primary)]">
+                                          {formatMoneyFromCents(line.amount_cents, currency, fx)}
+                                        </td>
+                                        <td className="py-2 pl-3 text-right text-[var(--text-muted)]">
+                                          {formatMoneyFromCents(line.balance_after_cents, currency, fx)}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
                             </div>
-                            <table className="w-full border-t border-[var(--border-subtle)] text-left text-[12px]">
-                              <thead>
-                                <tr className="border-b border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-muted)]">
-                                  <th className="py-2 pr-3">Account GL</th>
-                                  <th className="px-3 py-2">Direction</th>
-                                  <th className="px-3 py-2 text-right">Amount</th>
-                                  <th className="py-2 pl-3 text-right">Balance after</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-[var(--border-subtle)] tabular-nums">
-                                {entry.lines.map((line, idx) => (
-                                  <tr key={idx}>
-                                    <td className="py-2 pr-3 font-mono text-[var(--text-primary)]">
-                                      {line.account_id}
-                                    </td>
-                                    <td className="px-3 py-2">
-                                      <span
-                                        className={`font-medium ${
-                                          line.direction === "DEBIT"
-                                            ? "text-[var(--status-danger)]"
-                                            : "text-[var(--status-ok)]"
-                                        }`}
-                                      >
-                                        {line.direction}
-                                      </span>
-                                    </td>
-                                    <td className="px-3 py-2 text-right font-medium text-[var(--text-primary)]">
-                                      {formatMoneyFromCents(line.amount_cents, currency, fx)}
-                                    </td>
-                                    <td className="py-2 pl-3 text-right text-[var(--text-muted)]">
-                                      {formatMoneyFromCents(line.balance_after_cents, currency, fx)}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </td>
-                        </tr>
-                      )}
+                          </div>
+                        </td>
+                      </tr>
                     </React.Fragment>
                   );
                 })

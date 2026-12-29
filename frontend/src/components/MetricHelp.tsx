@@ -52,7 +52,7 @@ export default function MetricHelp({ title, body, align = "center" }: MetricHelp
         <div
           id={id}
           role="tooltip"
-          className={`panel-enter absolute top-full z-40 mt-2 w-[264px] max-w-[80vw] rounded-[10px] border border-[var(--border-strong)] bg-white p-3 text-left shadow-lg ${posClass}`}
+          className={`popover-enter absolute top-full z-40 mt-2 w-[264px] max-w-[80vw] rounded-[10px] border border-[var(--border-strong)] bg-white p-3 text-left shadow-lg ${posClass}`}
         >
           <div className="text-[12px] font-medium text-[var(--text-primary)]">{title}</div>
           <p className="mt-1 text-[11.5px] leading-[1.55] text-[var(--text-secondary)]">{body}</p>

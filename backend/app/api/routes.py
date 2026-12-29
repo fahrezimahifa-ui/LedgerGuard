@@ -17,6 +17,8 @@ from app.config import get_settings
 from app.core.events import live_broker
 from app.core.ledger import (
     assess_pre_posting_risk,
+    get_read_cache_version,
+    invalidate_read_caches,
     place_hold,
     post_transfer,
     record_audit_event,
@@ -48,6 +50,11 @@ from app.schemas.api import (
 )
 
 router = APIRouter(prefix="/api")
+
+_overview_db_cache_ver: int = -1
+_overview_db_cache: dict[str, Any] | None = None
+_credit_summary_cache_ver: int = -1
+_credit_summary_cache: dict[str, Any] | None = None
 
 
 def _client_key(request: Request, bucket: str) -> str:
@@ -90,53 +97,51 @@ async def health_check(session: AsyncSession = Depends(get_db)) -> dict[str, Any
 
 @router.get("/overview")
 async def get_overview(request: Request, session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    global _overview_db_cache_ver, _overview_db_cache
     settings = get_settings()
-    tb = await verify_trial_balance(session)
+    ver = get_read_cache_version()
 
-    vol_stmt = select(
-        func.coalesce(func.sum(JournalEntry.total_amount_cents), 0),
-        func.coalesce(func.sum(JournalEntry.fee_cents), 0),
-        func.count(JournalEntry.id),
-    ).where(JournalEntry.entry_type != "FUNDING")
-    vol_cents, fee_cents, txn_count = (await session.execute(vol_stmt)).one()
+    if _overview_db_cache is not None and _overview_db_cache_ver == ver:
+        cached_kpis, tb = _overview_db_cache["kpis"], _overview_db_cache["trial_balance"]
+    else:
+        tb = await verify_trial_balance(session, use_cache=True)
 
-    alert_stmt = select(
-        func.count(FraudAlert.id),
-        func.coalesce(func.sum(FraudAlert.total_exposure_cents), 0),
-    ).where(FraudAlert.status.in_(["OPEN", "INVESTIGATING"]))
-    open_alerts, fraud_exposure = (await session.execute(alert_stmt)).one()
+        vol_stmt = select(
+            func.coalesce(func.sum(JournalEntry.total_amount_cents), 0),
+            func.coalesce(func.sum(JournalEntry.fee_cents), 0),
+            func.count(JournalEntry.id),
+        ).where(JournalEntry.entry_type != "FUNDING")
+        vol_cents, fee_cents, txn_count = (await session.execute(vol_stmt)).one()
 
-    active_holds = int(
-        (await session.execute(select(func.count(HoldRecord.id)).where(HoldRecord.status == "HELD"))).scalar() or 0
-    )
-    pending_approvals = int(
-        (
-            await session.execute(
-                select(func.count(ApprovalRequest.id)).where(ApprovalRequest.status == "PENDING")
-            )
-        ).scalar()
-        or 0
-    )
+        alert_stmt = select(
+            func.count(FraudAlert.id),
+            func.coalesce(func.sum(FraudAlert.total_exposure_cents), 0),
+        ).where(FraudAlert.status.in_(["OPEN", "INVESTIGATING"]))
+        open_alerts, fraud_exposure = (await session.execute(alert_stmt)).one()
 
-    wh_rows = (
-        await session.execute(
-            select(WebhookDelivery.status, func.count(WebhookDelivery.id)).group_by(WebhookDelivery.status)
+        active_holds = int(
+            (await session.execute(select(func.count(HoldRecord.id)).where(HoldRecord.status == "HELD"))).scalar() or 0
         )
-    ).all()
-    wh_counts = {status: int(cnt) for status, cnt in wh_rows}
-    wh_total = sum(wh_counts.values())
-    wh_delivered = wh_counts.get("DELIVERED", 0)
+        pending_approvals = int(
+            (
+                await session.execute(
+                    select(func.count(ApprovalRequest.id)).where(ApprovalRequest.status == "PENDING")
+                )
+            ).scalar()
+            or 0
+        )
 
-    credit_summary = get_credit_engine().summary_payload["portfolio"]
-    rl_status = await rate_limiter.status(
-        _client_key(request, "transfers"),
-        settings.rate_limit_requests,
-        settings.rate_limit_window_sec,
-    )
-    q_depth = await event_queue.depth()
+        wh_rows = (
+            await session.execute(
+                select(WebhookDelivery.status, func.count(WebhookDelivery.id)).group_by(WebhookDelivery.status)
+            )
+        ).all()
+        wh_counts = {status: int(cnt) for status, cnt in wh_rows}
+        wh_total = sum(wh_counts.values())
+        wh_delivered = wh_counts.get("DELIVERED", 0)
 
-    return {
-        "kpis": {
+        credit_summary = get_credit_engine().summary_payload["portfolio"]
+        cached_kpis = {
             "processed_volume_cents": int(vol_cents),
             "fee_revenue_cents": int(fee_cents),
             "posted_transfers_count": int(txn_count),
@@ -149,7 +154,19 @@ async def get_overview(request: Request, session: AsyncSession = Depends(get_db)
             "webhook_dlq_count": wh_counts.get("DLQ", 0),
             "active_holds_count": active_holds,
             "pending_approvals_count": pending_approvals,
-        },
+        }
+        _overview_db_cache = {"kpis": cached_kpis, "trial_balance": tb}
+        _overview_db_cache_ver = ver
+
+    rl_status = await rate_limiter.status(
+        _client_key(request, "transfers"),
+        settings.rate_limit_requests,
+        settings.rate_limit_window_sec,
+    )
+    q_depth = await event_queue.depth()
+
+    return {
+        "kpis": cached_kpis,
         "trial_balance": tb,
         "rate_limit": rl_status,
         "queue": q_depth,
@@ -343,6 +360,7 @@ async def create_transfer(
                 )
                 session.add(apr)
                 await session.commit()
+                invalidate_read_caches()
                 await record_audit_event(
                     session, actor, "APPROVAL_REQUESTED", "APPROVAL", req_id, {"amount_cents": payload.amount_cents}
                 )
@@ -409,6 +427,7 @@ async def get_fraud_graph(session: AsyncSession = Depends(get_db)) -> dict[str, 
 @router.post("/fraud/rescan")
 async def rescan_fraud_graph(request: Request, session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     await _enforce_rate_limit(request, "fraud_sim", limit=20, window_sec=60)
+    invalidate_read_caches()
     return await analyze_fraud_graph(session, persist_alerts=True)
 
 
@@ -457,13 +476,18 @@ async def simulate_fraud_ring(request: Request, session: AsyncSession = Depends(
 
 @router.get("/credit/summary")
 async def get_credit_summary(session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    global _credit_summary_cache_ver, _credit_summary_cache
+    ver = get_read_cache_version()
+    if _credit_summary_cache is not None and _credit_summary_cache_ver == ver:
+        return _credit_summary_cache
+
     engine = get_credit_engine()
     rows = (
         await session.execute(
             select(BorrowerLoan).order_by(desc(BorrowerLoan.expected_loss_usd)).limit(25)
         )
     ).scalars().all()
-    return {
+    payload = {
         **engine.summary_payload,
         "top_borrowers": [
             {
@@ -486,6 +510,9 @@ async def get_credit_summary(session: AsyncSession = Depends(get_db)) -> dict[st
             for b in rows
         ],
     }
+    _credit_summary_cache = payload
+    _credit_summary_cache_ver = ver
+    return payload
 
 
 @router.post("/credit/score")
@@ -597,6 +624,7 @@ async def manual_dispatch_webhook(
         endpoint_id=payload.endpoint_id,
         process_immediately=not payload.async_mode,
     )
+    invalidate_read_caches()
     return {
         "dispatched_count": len(deliveries),
         "deliveries": [
@@ -622,6 +650,7 @@ async def replay_webhook_delivery(
     updated = await replay_delivery(session, delivery_id)
     if updated is None:
         raise HTTPException(status_code=404, detail="Webhook delivery not found.")
+    invalidate_read_caches()
     return {
         "id": updated.id,
         "status": updated.status,

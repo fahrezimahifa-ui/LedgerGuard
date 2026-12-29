@@ -97,7 +97,7 @@ export default function CommandPalette({
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[12vh]" role="dialog" aria-modal="true" aria-label="Command palette">
       <div className="backdrop-enter fixed inset-0 bg-slate-900/35 backdrop-blur-[2px]" onClick={onClose} />
-      <div className="panel-enter relative z-10 flex max-h-[70vh] w-full max-w-[540px] flex-col overflow-hidden rounded-[12px] border border-[var(--border-strong)] bg-white shadow-2xl">
+      <div className="modal-enter relative z-10 flex max-h-[70vh] w-full max-w-[540px] flex-col overflow-hidden rounded-[12px] border border-[var(--border-strong)] bg-white shadow-2xl">
         <div className="flex items-center gap-3 border-b border-[var(--border-subtle)] px-4 py-3">
           <Search className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
           <input

@@ -20,6 +20,7 @@ from app.core.events import live_broker
 from app.core.ledger import (
     TREASURY_ACCOUNT_ID,
     get_fraud_rules,
+    invalidate_read_caches,
     post_transfer,
     record_audit_event,
     release_hold,
@@ -134,6 +135,7 @@ async def api_release_hold(
     actor = _actor_role(x_actor_role)
     _require_roles(actor, {"RISK_ANALYST", "APPROVER"}, "release escrow holds")
     res = await release_hold(session, hold_id, actor_role=actor, note=payload.note)
+    invalidate_read_caches()
     await record_audit_event(session, actor, "HOLD_RELEASED", "HOLD", hold_id, {"note": payload.note})
     live_broker.publish("hold.resolved", {"hold_id": hold_id, "status": "RELEASED"})
     return res
@@ -149,6 +151,7 @@ async def api_reverse_hold(
     actor = _actor_role(x_actor_role)
     _require_roles(actor, {"RISK_ANALYST", "APPROVER"}, "reverse escrow holds")
     res = await reverse_hold(session, hold_id, actor_role=actor, note=payload.note)
+    invalidate_read_caches()
     await record_audit_event(session, actor, "HOLD_REVERSED", "HOLD", hold_id, {"note": payload.note})
     live_broker.publish("hold.resolved", {"hold_id": hold_id, "status": "REVERSED"})
     return res
@@ -202,6 +205,7 @@ async def create_account(
             entry_type="FUNDING",
         )
     await session.refresh(acc)
+    invalidate_read_caches()
     await record_audit_event(
         session,
         actor,
@@ -283,6 +287,7 @@ async def freeze_account(
     acc.is_frozen = True
     acc.frozen_reason = payload.reason
     await session.commit()
+    invalidate_read_caches()
     await record_audit_event(session, actor, "ACCOUNT_FROZEN", "ACCOUNT", account_id, {"reason": payload.reason})
     live_broker.publish("account.frozen", {"account_id": account_id, "is_frozen": True})
     return {"account_id": account_id, "is_frozen": True, "frozen_reason": payload.reason}
@@ -302,6 +307,7 @@ async def unfreeze_account(
     acc.is_frozen = False
     acc.frozen_reason = ""
     await session.commit()
+    invalidate_read_caches()
     await record_audit_event(session, actor, "ACCOUNT_UNFROZEN", "ACCOUNT", account_id, {})
     live_broker.publish("account.frozen", {"account_id": account_id, "is_frozen": False})
     return {"account_id": account_id, "is_frozen": False}
@@ -331,6 +337,7 @@ async def update_fraud_case(
     alert.notes = payload.notes
     alert.updated_at = datetime.now(timezone.utc)
     await session.commit()
+    invalidate_read_caches()
     await record_audit_event(
         session,
         actor,
@@ -400,6 +407,7 @@ async def api_update_fraud_rules(
     r.maker_checker_cents = payload.maker_checker_cents
     r.updated_at = datetime.now(timezone.utc)
     await session.commit()
+    invalidate_read_caches()
 
     await record_audit_event(session, actor, "FRAUD_RULES_UPDATED", "RULES", "default", payload.model_dump())
     graph = await analyze_fraud_graph(session, persist_alerts=True)
@@ -468,6 +476,7 @@ async def originate_loan(
         )
         session.add(apr)
         await session.commit()
+        invalidate_read_caches()
         await record_audit_event(session, actor, "APPROVAL_REQUESTED", "APPROVAL", req_id, {"type": "CREDIT_ORIGINATION"})
         live_broker.publish("approval.updated", {"id": req_id, "status": "PENDING"})
         return {"status": "PENDING_APPROVAL", "approval_id": req_id, "scoring": scored}
@@ -836,6 +845,7 @@ async def approve_request(
     apr.result_ref = result_ref
     apr.resolved_at = datetime.now(timezone.utc)
     await session.commit()
+    invalidate_read_caches()
     await record_audit_event(
         session, checker, "APPROVAL_APPROVED", "APPROVAL", approval_id, {"result_ref": result_ref}
     )
@@ -862,6 +872,7 @@ async def reject_request(
     apr.reason = payload.reason or "Rejected by approver"
     apr.resolved_at = datetime.now(timezone.utc)
     await session.commit()
+    invalidate_read_caches()
     await record_audit_event(session, checker, "APPROVAL_REJECTED", "APPROVAL", approval_id, {"reason": apr.reason})
     live_broker.publish("approval.updated", {"id": approval_id, "status": "REJECTED"})
     return {"id": apr.id, "status": "REJECTED"}

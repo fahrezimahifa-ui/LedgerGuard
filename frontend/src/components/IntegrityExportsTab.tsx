@@ -40,7 +40,7 @@ const GOLD_MARTS = [
     id: "fraud_alerts",
     title: "Gold fraud alerts",
     filename: "gold_fraud_alerts.csv",
-    desc: "NetworkX circular laundering rings, smurfing bursts, and shared-device mule hubs with exposure and evidence notes.",
+    desc: "Circular laundering rings, smurfing bursts, and shared-device mule hubs with PageRank exposure and evidence notes.",
     measures: "Flagged Exposure, Open Critical Rings, Avg Risk Score",
   },
 ];

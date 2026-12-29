@@ -4,7 +4,7 @@
 
 ![LedgerGuard Overview and Double-Entry Ledger](docs/screenshots/overview-ledger.png)
 
-`LedgerGuard` is an end-to-end, cross-domain FinTech systems & risk engineering platform combining **OLTP Distributed Backend Engineering (`FastAPI + PostgreSQL 16 + Redis 7`)**, **Fraud & Credit Risk ML (`NetworkX + pure-JSON calibrated Logistic/HGB inference`)**, and a **Crisp Light-Mode Operations Console (`Next.js 15 + TypeScript + Tailwind v4 + custom inline SVG charts`)**.
+`LedgerGuard` is an end-to-end, cross-domain FinTech systems & risk engineering platform combining **OLTP Distributed Backend Engineering (`FastAPI + PostgreSQL 16 + Redis 7`)**, **Zero-ML-Dependency Fraud & Credit Risk Engines (`pure-Python PageRank/Brandes/DFS graph + pure-JSON calibrated Logistic/HGB inference`)**, and a **Crisp Light-Mode Operations Console (`Next.js 15 + TypeScript + Tailwind v4 + custom inline SVG charts + kinetic motion`)**.
 
 Designed as the architectural counterpart to [`FinPulse-OS`](https://github.com/fahrezimahifa-ui/FinPulse-OS) (dark-mode OLAP quantitative research terminal), `LedgerGuard` proves transactional integrity, deadlock-free concurrency, cryptographic webhook reliability, and banking-grade credit risk governance.
 
@@ -21,7 +21,7 @@ flowchart LR
     RL["Sliding-Window Rate Limiter\n(Redis Lua / Memory Fallback)"]
     PG[("PostgreSQL 16 (Prod/CI)\nSQLite WAL (Local Dev)\nInteger Cents Double-Entry")]
     Q["Async Event Queue & DLQ\n(Redis List / asyncio.Queue)"]
-    FG["NetworkX Fraud Graph\n(Cycles, Smurfing, Mule Hubs)"]
+    FG["Pure-Python Fraud Graph\n(PageRank, Brandes, Cycles, Mule Hubs)"]
     CR["Basel Credit Risk Engine\n(Calibrated Logistic + HGB,\nPD/LGD/EAD, PSI Drift)"]
     WH["HMAC-SHA256 Webhook\nDispatcher & Simulator"]
 
@@ -37,7 +37,7 @@ flowchart LR
 ### Key Layers
 - **Double-Entry ACID Ledger Core (`backend/app/core/ledger.py`):** Signed 64-bit integer minor units (`BIGINT` cents, zero floating-point drift), canonical lexicographical locking order (eliminating AB-BA deadlocks), PostgreSQL `SELECT ... FOR UPDATE` row locking (with SQLite WAL fallback for zero-dependency local dev), atomic `Idempotency-Key` persistence (`201 Created`, `200 OK` replay, `409 Conflict` on tampered payload), and live full Trial Balance reconciliation (`ΣDR == ΣCR`, `Δ = $0.00`).
 - **Redis Lua Rate Limiter, Async Queue & HMAC Webhooks (`backend/app/core/`):** Atomic Sorted-Set sliding-window Lua script with `X-RateLimit-*` headers and `429 Retry-After`, async queue + exponential retry + Dead-Letter Queue (DLQ), constant-time `hmac.compare_digest` HMAC-SHA256 signature verification, and 1-click DLQ replay with refreshed timestamps.
-- **Fraud Graph Anomaly Engine (`backend/app/risk/fraud_graph.py`):** Directed weighted `NetworkX` graph over live posted transfers detecting **circular laundering rings** (`simple_cycles`, length 3–5), **smurfing/structuring bursts** (`$800–$999` sub-threshold splits), and **shared-device mule fan-in hubs** using PageRank and betweenness centrality.
+- **Fraud Graph Anomaly Engine (`backend/app/risk/fraud_graph.py`):** Zero-dependency pure-Python directed weighted graph engine over live posted transfers detecting **circular laundering rings** (canonical bounded DFS, length 3–5), **smurfing/structuring bursts** (`$800–$999` sub-threshold splits), and **shared-device mule fan-in hubs** using exact weighted Power-Iteration PageRank and Brandes betweenness centrality with write-versioned read caching (zero `networkx`/`scipy`/`numpy` runtime imports).
 - **Basel II/III Credit Risk & Drift Workbench (`backend/app/risk/credit_pd.py`):** 5,000-borrower portfolio (`3,500` baseline + `1,500` stressed recent cohort), Platt-calibrated `LogisticRegression` scorecard benchmarked against `HistGradientBoostingClassifier`, served via pre-baked pure-JSON artifacts (`backend/app/risk/credit_artifacts.json`, `60.5 KB`, zero `sklearn`/`pandas` runtime imports), decile calibration reliability curve, Population Stability Index (`PSI`), policy cutoff & macro stress simulator (`POST /api/credit/policy-simulate`), collateral-adjusted `LGD`, `EAD`, `Expected Loss`, real-time underwriting scorer, and ledger-linked loan origination (`POST /api/credit/originate`).
 - **Closed-Loop Governance, Holds & Operations (`backend/app/api/routes_v2.py`):** Pre-posting risk gate returning `202` for escrow holds (`ACC-ESCROW` two-phase release/reverse) or Maker-Checker approvals (`>= $25,000` with `Maker != Checker` enforcement), account freeze/unfreeze (`423 Locked`), live SQL running statements, bank clearing CSV reconciliation, configurable fraud rule thresholds, SAR `.md`/`.json` export, immutable audit trail, webhook endpoint CRUD + secret rotation + async exponential backoff retries, and in-process SSE event streaming (`GET /api/stream`).
 - **Porcelain Light-Mode FinTech Console (`frontend/`):** Stripe/Mercury-inspired Next.js 15 console across 7 synchronized URL-addressable views (`?tab=`) with zero Recharts dependencies, `USD` / `IDR` FX display toggle (`15,850 IDR/USD`), `Cmd+K` command palette, inline `?` metric explainers, Role Switcher demo toggle (`Operator` / `Risk Analyst` / `Approver`), SSE live status, Chaos & Simulation Lab slide-over drawer (housing the 20-tx ACID burst, 15-req rate-limit probe, and ring injector), interactive SVG network graph with SAR export, live underwriting sliders, HMAC tamper verifier, and 1-click Power BI Gold CSV exports.
@@ -46,7 +46,7 @@ flowchart LR
 
 ## Console Showcase
 
-| Accounts, Statements & CSV Reconciliation | NetworkX Fraud Ring & Mule Graph |
+| Accounts, Statements & CSV Reconciliation | Transaction Risk & Mule Graph |
 | :---: | :---: |
 | ![Accounts and GL](docs/screenshots/accounts-gl.png) | ![Fraud Graph](docs/screenshots/fraud-graph.png) |
 
@@ -64,18 +64,17 @@ flowchart LR
 
 | Metric | v1.0.0 Baseline | v2.0 Frontier | Change |
 | :--- | :---: | :---: | :---: |
-| **Runtime Credit Inference** | `sklearn` + `pandas` loaded at boot | Pure-JSON artifacts (`60.5 KB`) | Zero ML deps loaded (`max_log_diff 1.13e-11`, `max_hgb_diff 5.17e-07`) |
-| **Frontend Chart Bundle** | `recharts` (`+40` pkgs / `394 KB`) | Custom inline SVG charts | Removed `recharts`, `0` vulnerabilities |
-| **Next.js Production `/` Route** | `~16 kB` (`119 kB` w/ 5 tabs) | `21.6 kB` (`125 kB` First Load JS w/ 7 tabs + SSE + `⌘K` + Lab) | `+6 kB` total despite full v2 feature expansion |
-| **Desktop CLS (cumulative all tabs)** | `0.0084` | **`0.0001`** | **84×** cleaner (near-zero shift) |
-| **Tablet CLS (`768px`)** | `0.0340` | **`0.0015`** | **22.7×** cleaner |
-| **Mobile CLS (`390px`)** | `0.0868` | **`0.0033`** | **26.3×** cleaner |
-| **Cold Boot `/api/health`** | `7,901.1 ms` | **`3,595.1 ms`** | **2.2×** faster |
-| **SQLite WAL File on Startup** | `4,206,552 B` | **`0 B`** (`PRAGMA wal_checkpoint(TRUNCATE)`) | Reclaimed 4.2 MB on boot |
+| **Runtime ML / Graph Deps** | `sklearn` + `pandas` + `networkx` + `scipy` + `numpy` | **Zero runtime ML/graph deps** (pure-JSON credit `60.5 KB` + pure-Python PageRank/Brandes/DFS) | `~400 MB` lighter image; `app.api.routes` import `2.8×` faster (`1,621 ms -> 574 ms`) |
+| **`GET /api/fraud/graph` (cold / warm)** | `~622 ms` cold (`nx.pagerank` lazy `scipy`) | **`17.5 ms` cold / `3.84 ms` warm** (`2.0 KB` gzip) | **`35.5×`** faster cold, zero `scipy` spike |
+| **`GET /api/overview` / `/api/credit/summary`** | `26.4 ms` / `13.9 ms` | **`2.95 ms` / `2.95 ms` warm** (versioned snapshot + GZip) | **`4.7×–8.9×`** faster; `~80%` smaller payloads |
+| **Frontend Chart Bundle & Motion** | `recharts` (`+40` pkgs / `394 KB`) | Custom interactive inline SVG + gliding tooltips, custom `KineticSlider`, gliding nav pill | Removed `recharts`, `0` vulnerabilities |
+| **Next.js Production `/` Route** | `~16 kB` (`119 kB` w/ 5 tabs) | `22.7 kB` (`126 kB` First Load JS w/ 7 tabs + SSE + `⌘K` + Lab + kinetic motion) | Visited tabs stay mounted (`0 ms` re-switches) |
+| **Desktop / Tablet / Mobile CLS** | `0.0084` / `0.0340` / `0.0868` | **`0.0001` / `0.0001` / `0.0002`** | Up to **`434×`** cleaner (near-zero shift) |
+| **SQLite WAL & Pragmas** | `4.2 MB` WAL growth | `0 B` (`wal_checkpoint(TRUNCATE)` + `mmap_size=64MB`, `cache_size=32MB`, `temp_store=MEMORY`) | Clean zero-bloat startup |
 | **Automated Test Suite (`pytest`)** | `11/11` | **`22/22`** | Double coverage w/ closed-loop v2 invariants |
-| **Production Browser Errors** | — | **`0` console / `0` page / `0` failed requests** | Verified via `next start` Playwright QA |
+| **Production Browser Errors** | — | **`0` console / `0` page / `0` failed requests** | Verified via `next start` Playwright QA (both reduced & live motion) |
 
-> **Honest Notes:** The Role Switcher (`Operator` / `Risk Analyst` / `Approver`) passes `X-Actor-Role` for interactive Maker-Checker workflow demonstration rather than enforcing external JWT/SSO authentication. On the very first `GET /api/fraud/graph` call in a fresh process, `nx.pagerank` lazily imports `numpy`/`scipy` (`~625 ms` warm-disk cold import, `~2.09 s` cold cache, then `~40 ms` warm) to keep startup memory and boot time lean.
+> **Honest Notes:** The Role Switcher (`Operator` / `Risk Analyst` / `Approver`) passes `X-Actor-Role` for interactive Maker-Checker workflow demonstration rather than enforcing external JWT/SSO authentication. Offline credit artifact re-baking (`backend/scripts/bake_credit_artifacts.py`) uses `backend/requirements-offline.txt` and is never required at runtime.
 
 ---
 
@@ -146,7 +145,7 @@ docker compose --profile loadtest run --rm k6
 | `GET /api/ledger/entries` | Paginated journal entries with expandable Debit/Credit legs |
 | `GET /api/ledger/trial-balance` | Full line-by-line double-entry & per-account reconciliation proof |
 | `POST /api/transfers` | Rate-limited atomic transfer with `Idempotency-Key` (`201`, `200` replay, `409`, `422`, `429`) |
-| `GET /api/fraud/graph` | NetworkX graph nodes, edges, PageRank, cycle traces, and alerts |
+| `GET /api/fraud/graph` | Pure-Python graph nodes, edges, PageRank, betweenness, cycle traces, and alerts |
 | `POST /api/fraud/simulate-ring` | Injects a live 3-hop circular ring through the real ACID ledger and rescans |
 | `GET /api/credit/summary` | Model metrics, decile calibration curve, PSI drift buckets, and risk-grade exposures |
 | `POST /api/credit/score` | Real-time borrower PD/LGD/EAD scoring with additive log-odds feature drivers |

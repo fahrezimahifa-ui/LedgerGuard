@@ -8,6 +8,7 @@ from typing import AsyncGenerator
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import select, text
 
@@ -127,6 +128,7 @@ def create_app() -> FastAPI:
         redoc_url=None if settings.disable_docs else "/redoc",
         openapi_url=None if settings.disable_docs else "/openapi.json",
     )
+    app.add_middleware(GZipMiddleware, minimum_size=512)
     app.add_middleware(SecurityHeadersAndBodyLimitMiddleware)
     app.add_middleware(
         CORSMiddleware,

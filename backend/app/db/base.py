@@ -32,6 +32,9 @@ def _configure_sqlite_pragmas(sync_engine: Any) -> None:
         cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.execute("PRAGMA busy_timeout=15000")
+        cursor.execute("PRAGMA temp_store=MEMORY")
+        cursor.execute("PRAGMA cache_size=-32000")
+        cursor.execute("PRAGMA mmap_size=67108864")
         cursor.close()
 
 
@@ -44,14 +47,6 @@ def init_engine(database_url: str | None = None) -> tuple[AsyncEngine, async_ses
         raw_path = url.split("///", 1)[-1]
         if raw_path:
             Path(raw_path).parent.mkdir(parents=True, exist_ok=True)
-            if Path(raw_path).exists():
-                try:
-                    import sqlite3
-
-                    with sqlite3.connect(raw_path, timeout=5.0) as raw_conn:
-                        raw_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                except Exception:
-                    pass
 
     kwargs: dict[str, Any] = {"future": True, "echo": False}
     if url.startswith("postgresql"):
@@ -112,3 +107,9 @@ async def dispose_engine() -> None:
         await _engine.dispose()
     _engine = None
     _session_factory = None
+    try:
+        from app.core.ledger import invalidate_read_caches
+
+        invalidate_read_caches()
+    except Exception:
+        pass

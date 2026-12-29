@@ -3,28 +3,171 @@ from __future__ import annotations
 import json
 import math
 import uuid
-from collections import defaultdict
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 from typing import Any
 
-import networkx as nx
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.ledger import get_read_cache_version
 from app.db.models import Account, FraudAlert, FraudRuleConfig, JournalEntry
 
 SYSTEM_EXCLUDE = {"ACC-TREASURY", "ACC-FEE-REV", "ACC-SETTLEMENT"}
 
+# Write-versioned read cache for read-only GET /api/fraud/graph (invalidated on any ledger/fraud mutation)
+_graph_cache_version: int = -1
+_graph_cache_payload: dict[str, Any] | None = None
 
-def _deterministic_layout(G: nx.DiGraph, cycle_nodes: set[str], hub_nodes: set[str], smurf_nodes: set[str]) -> dict[str, dict[str, float]]:
+
+def invalidate_fraud_graph_cache() -> None:
+    global _graph_cache_version, _graph_cache_payload
+    _graph_cache_version = -1
+    _graph_cache_payload = None
+
+
+def _weighted_pagerank(
+    nodes: list[str],
+    out_weights: dict[str, list[tuple[str, float]]],
+    alpha: float = 0.85,
+    max_iter: int = 100,
+    tol: float = 1e-6,
+) -> dict[str, float]:
+    """Exact pure-Python weighted Power-Iteration PageRank (matches NetworkX pagerank)."""
+    n = len(nodes)
+    if n == 0:
+        return {}
+    inv_n = 1.0 / n
+    pr: dict[str, float] = {u: inv_n for u in nodes}
+
+    # Normalize outgoing edge weights
+    norm_out: dict[str, list[tuple[str, float]]] = {}
+    dangling: list[str] = []
+    for u in nodes:
+        edges = out_weights.get(u)
+        if not edges:
+            dangling.append(u)
+            continue
+        total_w = sum(w for _, w in edges)
+        if total_w <= 0.0:
+            dangling.append(u)
+            continue
+        norm_out[u] = [(v, w / total_w) for v, w in edges]
+
+    base = (1.0 - alpha) * inv_n
+    for _ in range(max_iter):
+        dangling_sum = alpha * sum(pr[u] for u in dangling) * inv_n
+        next_pr: dict[str, float] = {u: base + dangling_sum for u in nodes}
+        for u, edges in norm_out.items():
+            share = alpha * pr[u]
+            for v, prob in edges:
+                next_pr[v] += share * prob
+        diff = sum(abs(next_pr[u] - pr[u]) for u in nodes)
+        pr = next_pr
+        if diff < n * tol:
+            break
+    return pr
+
+
+def _betweenness_centrality(
+    nodes: list[str],
+    out_adj: dict[str, list[str]],
+    normalized: bool = True,
+) -> dict[str, float]:
+    """Exact pure-Python Brandes' shortest-path betweenness centrality (directed, unweighted)."""
+    n = len(nodes)
+    cb: dict[str, float] = {v: 0.0 for v in nodes}
+    if n <= 2:
+        return cb
+
+    for s in nodes:
+        stack: list[str] = []
+        pred: dict[str, list[str]] = {v: [] for v in nodes}
+        sigma: dict[str, float] = {v: 0.0 for v in nodes}
+        dist: dict[str, int] = {v: -1 for v in nodes}
+        sigma[s] = 1.0
+        dist[s] = 0
+        q: deque[str] = deque([s])
+
+        while q:
+            v = q.popleft()
+            stack.append(v)
+            dv = dist[v]
+            for w in out_adj.get(v, ()):
+                if dist[w] < 0:
+                    q.append(w)
+                    dist[w] = dv + 1
+                if dist[w] == dv + 1:
+                    sigma[w] += sigma[v]
+                    pred[w].append(v)
+
+        delta: dict[str, float] = {v: 0.0 for v in nodes}
+        while stack:
+            w = stack.pop()
+            sw = sigma[w]
+            if sw > 0.0:
+                coeff = (1.0 + delta[w]) / sw
+                for v in pred[w]:
+                    delta[v] += sigma[v] * coeff
+            if w != s:
+                cb[w] += delta[w]
+
+    if normalized:
+        scale = 1.0 / ((n - 1) * (n - 2))
+        for v in cb:
+            cb[v] *= scale
+    return cb
+
+
+def _find_simple_cycles(
+    nodes: list[str],
+    out_adj: dict[str, list[str]],
+    min_len: int,
+    max_len: int,
+) -> list[list[str]]:
+    """Bounded canonical elementary cycle enumeration (zero duplicate rotations)."""
+    sorted_nodes = sorted(nodes)
+    cycles: list[list[str]] = []
+    seen: set[tuple[str, ...]] = set()
+
+    for start in sorted_nodes:
+        path = [start]
+        visited = {start}
+
+        def dfs(curr: str) -> None:
+            for nxt in out_adj.get(curr, ()):
+                if nxt == start:
+                    if len(path) >= min_len:
+                        canon = tuple(path)
+                        if canon not in seen:
+                            seen.add(canon)
+                            cycles.append(list(canon))
+                elif nxt > start and nxt not in visited and len(path) < max_len:
+                    visited.add(nxt)
+                    path.append(nxt)
+                    dfs(nxt)
+                    path.pop()
+                    visited.remove(nxt)
+
+        dfs(start)
+    return cycles
+
+
+def _deterministic_layout(
+    nodes: list[str],
+    in_degrees: dict[str, int],
+    cycle_nodes: set[str],
+    hub_nodes: set[str],
+    smurf_nodes: set[str],
+) -> dict[str, dict[str, float]]:
     """Compute a clean, non-overlapping semantic layout inside an 820x460 SVG viewport."""
-    nodes = sorted(G.nodes())
+    ordered = sorted(nodes)
     coords: dict[str, dict[str, float]] = {}
 
-    ring_group = sorted([n for n in nodes if n in cycle_nodes])
-    smurf_group = sorted([n for n in nodes if n in smurf_nodes and n not in cycle_nodes])
-    hub_group = sorted([n for n in nodes if n in hub_nodes and n not in cycle_nodes and n not in smurf_nodes])
-    normal_group = sorted([n for n in nodes if n not in cycle_nodes and n not in hub_nodes and n not in smurf_nodes])
+    ring_group = [n for n in ordered if n in cycle_nodes]
+    smurf_group = [n for n in ordered if n in smurf_nodes and n not in cycle_nodes]
+    hub_group = [n for n in ordered if n in hub_nodes and n not in cycle_nodes and n not in smurf_nodes]
+    normal_group = [n for n in ordered if n not in cycle_nodes and n not in hub_nodes and n not in smurf_nodes]
 
     # Place circular laundering ring(s) prominently on the left-center
     if ring_group:
@@ -47,8 +190,7 @@ def _deterministic_layout(G: nx.DiGraph, cycle_nodes: set[str], hub_nodes: set[s
             (518.0, 200.0),
             (610.0, 232.0),
         ]
-        # Prefer hub account (higher in-degree) at center anchor
-        hub_sorted = sorted(hub_group, key=lambda n: G.in_degree(n), reverse=True)
+        hub_sorted = sorted(hub_group, key=lambda n: in_degrees.get(n, 0), reverse=True)
         for i, node_id in enumerate(hub_sorted):
             if i < len(hub_anchors):
                 ax, ay = hub_anchors[i]
@@ -94,6 +236,11 @@ def _deterministic_layout(G: nx.DiGraph, cycle_nodes: set[str], hub_nodes: set[s
 
 
 async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True) -> dict[str, Any]:
+    global _graph_cache_version, _graph_cache_payload
+    cur_ver = get_read_cache_version()
+    if not persist_alerts and _graph_cache_payload is not None and _graph_cache_version == cur_ver:
+        return _graph_cache_payload
+
     rules = await session.get(FraudRuleConfig, "default")
     smurf_min = int(rules.smurf_min_cents) if rules else 80_000
     smurf_max = int(rules.smurf_max_cents) if rules else 99_999
@@ -108,63 +255,69 @@ async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True
 
     accounts = (await session.execute(select(Account))).scalars().all()
     account_map = {a.id: a for a in accounts if a.id not in SYSTEM_EXCLUDE}
+    nodes = sorted(account_map.keys())
 
     entries = (
         await session.execute(
-            select(JournalEntry)
+            select(
+                JournalEntry.source_account_id,
+                JournalEntry.destination_account_id,
+                JournalEntry.total_amount_cents,
+                JournalEntry.created_at,
+            )
             .where(JournalEntry.entry_type.in_(["TRANSFER", "SETTLEMENT", "FRAUD_SIM"]))
             .order_by(JournalEntry.created_at.asc())
         )
-    ).scalars().all()
-
-    G = nx.DiGraph()
-    for acc_id, acc in account_map.items():
-        G.add_node(acc_id, name=acc.name, country=acc.country, category=acc.category)
+    ).all()
 
     edge_agg: dict[tuple[str, str], dict[str, Any]] = {}
-    outgoing_by_acc: dict[str, list[JournalEntry]] = defaultdict(list)
+    outgoing_by_acc: dict[str, list[tuple[str, int]]] = defaultdict(list)
 
-    for entry in entries:
-        src = entry.source_account_id
-        dst = entry.destination_account_id
+    for src, dst, amt_cents, created_at in entries:
         if not src or not dst or src not in account_map or dst not in account_map:
             continue
-        outgoing_by_acc[src].append(entry)
+        amt = int(amt_cents)
+        outgoing_by_acc[src].append((dst, amt))
         pair = (src, dst)
+        ts_iso = created_at.isoformat() if created_at else ""
         if pair not in edge_agg:
             edge_agg[pair] = {
                 "source": src,
                 "target": dst,
-                "amount_cents": 0,
-                "tx_count": 0,
-                "last_tx_at": entry.created_at.isoformat() if entry.created_at else "",
+                "amount_cents": amt,
+                "tx_count": 1,
+                "last_tx_at": ts_iso,
             }
-        edge_agg[pair]["amount_cents"] += int(entry.total_amount_cents)
-        edge_agg[pair]["tx_count"] += 1
-        edge_agg[pair]["last_tx_at"] = entry.created_at.isoformat() if entry.created_at else ""
+        else:
+            info = edge_agg[pair]
+            info["amount_cents"] += amt
+            info["tx_count"] += 1
+            info["last_tx_at"] = ts_iso
+
+    out_adj: dict[str, list[str]] = defaultdict(list)
+    out_weights: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    in_degrees: dict[str, int] = {n: 0 for n in nodes}
+    out_degrees: dict[str, int] = {n: 0 for n in nodes}
 
     for (src, dst), info in edge_agg.items():
-        G.add_edge(src, dst, weight=info["amount_cents"] / 100.0, tx_count=info["tx_count"])
+        out_adj[src].append(dst)
+        out_weights[src].append((dst, info["amount_cents"] / 100.0))
+        out_degrees[src] += 1
+        in_degrees[dst] += 1
 
-    # Centrality metrics
-    if len(G.nodes()) > 0 and len(G.edges()) > 0:
-        pagerank = nx.pagerank(G, alpha=0.85, weight="weight")
-        betweenness = nx.betweenness_centrality(G, normalized=True)
+    for src in out_adj:
+        out_adj[src].sort()
+
+    # Exact pure-Python centrality metrics (zero NetworkX/SciPy import tax)
+    if nodes and edge_agg:
+        pagerank = _weighted_pagerank(nodes, out_weights, alpha=0.85)
+        betweenness = _betweenness_centrality(nodes, out_adj, normalized=True)
     else:
-        pagerank = {n: 0.0 for n in G.nodes()}
-        betweenness = {n: 0.0 for n in G.nodes()}
+        pagerank = {n: 0.0 for n in nodes}
+        betweenness = {n: 0.0 for n in nodes}
 
     # 1. Circular laundering rings (configurable length bounds)
-    raw_cycles = [c for c in nx.simple_cycles(G, length_bound=cyc_max) if len(c) >= cyc_min]
-    # Deduplicate rotated cycles canonically
-    seen_cycles: set[tuple[str, ...]] = set()
-    detected_cycles: list[list[str]] = []
-    for cyc in raw_cycles:
-        min_idx = cyc.index(min(cyc))
-        canon = tuple(cyc[min_idx:] + cyc[:min_idx])
-        if canon not in seen_cycles:
-            seen_cycles.add(canon)
-            detected_cycles.append(list(canon))
+    detected_cycles = _find_simple_cycles(nodes, out_adj, cyc_min, cyc_max)
 
     cycle_nodes: set[str] = set()
     cycle_edges: set[tuple[str, str]] = set()
@@ -195,13 +348,13 @@ async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True
     smurf_nodes: set[str] = set()
     smurf_edges: set[tuple[str, str]] = set()
     for acc_id, tx_list in outgoing_by_acc.items():
-        structured = [t for t in tx_list if smurf_min <= int(t.total_amount_cents) <= smurf_max]
+        structured = [(dst, amt) for dst, amt in tx_list if smurf_min <= amt <= smurf_max]
         if len(structured) >= smurf_cnt:
             smurf_nodes.add(acc_id)
-            targets = sorted({t.destination_account_id for t in structured if t.destination_account_id})
+            targets = sorted({dst for dst, _ in structured if dst})
             for dst in targets:
                 smurf_edges.add((acc_id, dst))
-            exposure = sum(int(t.total_amount_cents) for t in structured)
+            exposure = sum(amt for _, amt in structured)
             alerts_payload.append(
                 {
                     "id": f"ALT-SMURF-{acc_id}",
@@ -229,16 +382,15 @@ async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True
     for dev_fp, members in device_clusters.items():
         if len(members) >= mule_min:
             hub_nodes.update(members)
-            # Include immediate fan-in target hubs
-            targets: set[str] = set()
+            targets_set: set[str] = set()
             exposure = 0
             for m in members:
-                for dst in G.successors(m):
-                    targets.add(dst)
+                for dst in out_adj.get(m, ()):
+                    targets_set.add(dst)
                     hub_nodes.add(dst)
                     hub_edges.add((m, dst))
                     exposure += edge_agg.get((m, dst), {}).get("amount_cents", 0)
-            involved = sorted(set(members) | targets)
+            involved = sorted(set(members) | targets_set)
             alerts_payload.append(
                 {
                     "id": f"ALT-MULE-{dev_fp}",
@@ -248,7 +400,7 @@ async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True
                     "involved_accounts": involved,
                     "evidence_summary": (
                         f"{len(members)} wallets share device fingerprint {dev_fp} and funnel "
-                        f"funds into {', '.join(sorted(targets)) or 'cluster nodes'}."
+                        f"funds into {', '.join(sorted(targets_set)) or 'cluster nodes'}."
                     ),
                     "total_exposure_cents": int(exposure),
                     "status": "OPEN",
@@ -260,10 +412,10 @@ async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True
     if max_pr <= 0:
         max_pr = 1.0
 
-    coords = _deterministic_layout(G, cycle_nodes, hub_nodes, smurf_nodes)
+    coords = _deterministic_layout(nodes, in_degrees, cycle_nodes, hub_nodes, smurf_nodes)
 
     node_rows: list[dict[str, Any]] = []
-    for acc_id in sorted(G.nodes()):
+    for acc_id in nodes:
         acc = account_map[acc_id]
         pr = pagerank.get(acc_id, 0.0)
         bw = betweenness.get(acc_id, 0.0)
@@ -289,8 +441,8 @@ async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True
                 "balance_cents": int(acc.balance_cents),
                 "device_fingerprint": acc.device_fingerprint,
                 "ip_subnet": acc.ip_subnet,
-                "in_degree": int(G.in_degree(acc_id)),
-                "out_degree": int(G.out_degree(acc_id)),
+                "in_degree": int(in_degrees.get(acc_id, 0)),
+                "out_degree": int(out_degrees.get(acc_id, 0)),
                 "pagerank": round(float(pr), 4),
                 "betweenness": round(float(bw), 4),
                 "risk_score": risk_score,
@@ -304,18 +456,15 @@ async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True
 
     edge_rows: list[dict[str, Any]] = []
     for (src, dst), info in sorted(edge_agg.items()):
-        in_cycle = (src, dst) in cycle_edges
-        in_smurf = (src, dst) in smurf_edges
-        in_hub = (src, dst) in hub_edges
         edge_rows.append(
             {
                 "source": src,
                 "target": dst,
                 "amount_cents": int(info["amount_cents"]),
                 "tx_count": int(info["tx_count"]),
-                "is_cycle": in_cycle,
-                "is_smurf": in_smurf,
-                "is_mule": in_hub,
+                "is_cycle": (src, dst) in cycle_edges,
+                "is_smurf": (src, dst) in smurf_edges,
+                "is_mule": (src, dst) in hub_edges,
                 "last_tx_at": info["last_tx_at"],
             }
         )
@@ -329,11 +478,10 @@ async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True
         else:
             a["notes"] = ""
 
-    # Sort alerts by severity/risk descending
     alerts_payload.sort(key=lambda a: a["risk_score"], reverse=True)
 
+    now = datetime.now(timezone.utc)
     if persist_alerts:
-        now = datetime.now(timezone.utc)
         await session.execute(delete(FraudAlert))
         for a in alerts_payload:
             session.add(
@@ -355,17 +503,12 @@ async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True
 
     open_statuses = {"OPEN", "INVESTIGATING"}
     total_exposure = sum(a["total_exposure_cents"] for a in alerts_payload if a["status"] in open_statuses)
-    return {
+    now_iso = now.isoformat()
+    payload = {
         "nodes": node_rows,
         "edges": edge_rows,
         "cycles": detected_cycles,
-        "alerts": [
-            {
-                **a,
-                "detected_at": datetime.now(timezone.utc).isoformat(),
-            }
-            for a in alerts_payload
-        ],
+        "alerts": [{**a, "detected_at": now_iso} for a in alerts_payload],
         "rules": {
             "smurf_min_cents": smurf_min,
             "smurf_max_cents": smurf_max,
@@ -387,15 +530,17 @@ async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True
             "high_risk_nodes_count": sum(1 for n in node_rows if n["risk_score"] >= 55),
             "frozen_accounts_count": sum(1 for n in node_rows if n["is_frozen"]),
         },
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": now_iso,
     }
+    _graph_cache_version = get_read_cache_version()
+    _graph_cache_payload = payload
+    return payload
 
 
 async def build_sar_report(session: AsyncSession, alert_id: str) -> dict[str, Any] | None:
     """Build a structured FinCEN-style Suspicious Activity Report grounded strictly in database evidence."""
     alert = await session.get(FraudAlert, alert_id)
     if alert is None:
-        # Refresh read-only graph fallback if alert hasn't been persisted yet
         graph = await analyze_fraud_graph(session, persist_alerts=False)
         found = next((a for a in graph["alerts"] if a["id"] == alert_id), None)
         if found is None:

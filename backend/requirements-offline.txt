@@ -1,0 +1,6 @@
+# Offline-only dependencies for scripts/bake_credit_artifacts.py
+# Not required at runtime, in Docker images, or by pytest.
+numpy>=2.0.0
+pandas>=2.2.0
+scipy>=1.14.0
+scikit-learn>=1.5.2
