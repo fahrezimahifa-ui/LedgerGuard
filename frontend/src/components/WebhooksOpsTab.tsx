@@ -6,12 +6,15 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  KeyRound,
   Loader2,
+  Plus,
   RefreshCw,
   RotateCcw,
   Send,
   ShieldCheck,
   ShieldX,
+  Trash2,
 } from "lucide-react";
 import {
   API_BASE,
@@ -36,6 +39,7 @@ const DELIVERY_FILTER_OPTIONS = [
 
 interface WebhooksOpsTabProps {
   onRefreshAll: () => Promise<void>;
+  onNotify?: (tone: "success" | "error" | "info", message: string) => void;
 }
 
 interface BurstResultItem {
@@ -44,7 +48,7 @@ interface BurstResultItem {
   remaining: string;
 }
 
-export default function WebhooksOpsTab({ onRefreshAll }: WebhooksOpsTabProps) {
+export default function WebhooksOpsTab({ onRefreshAll, onNotify }: WebhooksOpsTabProps) {
   const [endpoints, setEndpoints] = useState<WebhookEndpointItem[]>([]);
   const [deliveries, setDeliveries] = useState<WebhookDeliveryItem[]>([]);
   const [statusFilter, setStatusFilter] = useState<"ALL" | "DLQ" | "DELIVERED">("ALL");
@@ -52,6 +56,10 @@ export default function WebhooksOpsTab({ onRefreshAll }: WebhooksOpsTabProps) {
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [dispatching, setDispatching] = useState(false);
+  const [asyncMode, setAsyncMode] = useState(false);
+  const [showAddEp, setShowAddEp] = useState(false);
+  const [epName, setEpName] = useState("Treasury ERP Sink");
+  const [epUrl, setEpUrl] = useState("internal://erp-sink");
 
   // HMAC verifier state
   const [verifyEndpointId, setVerifyEndpointId] = useState<string>("");
@@ -114,11 +122,48 @@ export default function WebhooksOpsTab({ onRefreshAll }: WebhooksOpsTabProps) {
         body: JSON.stringify({
           event_type: "transfer.posted",
           message: "Manual verification event dispatched from LedgerGuard console",
+          async_mode: asyncMode,
         }),
       });
+      onNotify?.("info", asyncMode ? "Dispatched to async backoff queue." : "Webhook event dispatched.");
       await Promise.all([loadData(), onRefreshAll()]);
     } finally {
       setDispatching(false);
+    }
+  };
+
+  const handleCreateEp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await apiFetch("/api/webhooks/endpoints", {
+        method: "POST",
+        body: JSON.stringify({ name: epName.trim(), url: epUrl.trim(), simulated_mode: "OK" }),
+      });
+      onNotify?.("success", `Registered webhook endpoint ${epName}.`);
+      setShowAddEp(false);
+      await loadData();
+    } catch (err) {
+      onNotify?.("error", err instanceof Error ? err.message : "Failed to add endpoint.");
+    }
+  };
+
+  const handleRotateSecret = async (id: string) => {
+    try {
+      await apiFetch(`/api/webhooks/endpoints/${id}/rotate-secret`, { method: "POST" });
+      onNotify?.("success", `Rotated HMAC signing secret for ${id}.`);
+      await loadData();
+    } catch (err) {
+      onNotify?.("error", err instanceof Error ? err.message : "Secret rotation failed.");
+    }
+  };
+
+  const handleDeleteEp = async (id: string) => {
+    try {
+      await apiFetch(`/api/webhooks/endpoints/${id}`, { method: "DELETE" });
+      onNotify?.("info", `Deleted endpoint ${id}.`);
+      await loadData();
+    } catch (err) {
+      onNotify?.("error", err instanceof Error ? err.message : "Default sinks cannot be deleted.");
     }
   };
 
@@ -232,20 +277,43 @@ export default function WebhooksOpsTab({ onRefreshAll }: WebhooksOpsTabProps) {
                 Toggle 503 or Timeout to trigger retries and DLQ capture, then replay.
               </p>
             </div>
-            <button
-              type="button"
-              disabled={dispatching}
-              onClick={handleDispatch}
-              className="btn-primary inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 px-3.5 py-1.5 text-[12.5px] font-medium"
-            >
-              {dispatching ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Send className="h-3.5 w-3.5" strokeWidth={1.8} />
-              )}
-              Dispatch test event
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAddEp((v) => !v)}
+                className="btn-secondary inline-flex min-h-[38px] items-center gap-1 px-2.5 text-[12px] font-medium"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add
+              </button>
+              <button
+                type="button"
+                disabled={dispatching}
+                onClick={handleDispatch}
+                className="btn-primary inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 px-3.5 py-1.5 text-[12.5px] font-medium"
+              >
+                {dispatching ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" strokeWidth={1.8} />
+                )}
+                Dispatch
+              </button>
+            </div>
           </div>
+
+          {showAddEp && (
+            <form onSubmit={handleCreateEp} className="grid grid-cols-1 gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-well)] p-3 sm:grid-cols-[1fr_1fr_auto]">
+              <input value={epName} onChange={(e) => setEpName(e.target.value)} placeholder="Endpoint name" className="h-8 rounded-[6px] border border-[var(--border-subtle)] bg-white px-2.5 text-[12px]" required />
+              <input value={epUrl} onChange={(e) => setEpUrl(e.target.value)} placeholder="internal://sink or https://..." className="h-8 rounded-[6px] border border-[var(--border-subtle)] bg-white px-2.5 font-mono text-[11.5px]" required />
+              <button type="submit" className="btn-primary h-8 px-3 text-[12px] font-medium">Create</button>
+            </form>
+          )}
+
+          <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-[11.5px] text-[var(--text-secondary)]">
+            <input type="checkbox" checked={asyncMode} onChange={(e) => setAsyncMode(e.target.checked)} className="h-3.5 w-3.5 accent-[#2563EB]" />
+            Queue asynchronously with exponential backoff worker
+          </label>
 
           <div className="divide-y divide-[var(--border-subtle)]">
             {endpoints.map((ep) => (
@@ -270,15 +338,25 @@ export default function WebhooksOpsTab({ onRefreshAll }: WebhooksOpsTabProps) {
                   </div>
                 </div>
 
-                <SegmentedControl
-                  options={MODE_OPTIONS}
-                  value={ep.simulated_mode}
-                  onChange={(mode) => {
-                    if (busyId !== ep.id) void handleModeChange(ep.id, mode);
-                  }}
-                  ariaLabel={`Simulation mode for ${ep.name}`}
-                  size="xs"
-                />
+                <div className="flex items-center gap-1.5">
+                  <SegmentedControl
+                    options={MODE_OPTIONS}
+                    value={ep.simulated_mode}
+                    onChange={(mode) => {
+                      if (busyId !== ep.id) void handleModeChange(ep.id, mode);
+                    }}
+                    ariaLabel={`Simulation mode for ${ep.name}`}
+                    size="xs"
+                  />
+                  <button type="button" title="Rotate HMAC secret" onClick={() => void handleRotateSecret(ep.id)} className="btn-secondary flex h-7 w-7 items-center justify-center p-0" aria-label={`Rotate secret for ${ep.name}`}>
+                    <KeyRound className="h-3 w-3" />
+                  </button>
+                  {ep.id !== "EP-MERCHANT-OK" && ep.id !== "EP-RISK-SINK" && (
+                    <button type="button" title="Delete endpoint" onClick={() => void handleDeleteEp(ep.id)} className="btn-secondary flex h-7 w-7 items-center justify-center p-0 text-[var(--status-danger)]" aria-label={`Delete ${ep.name}`}>
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>

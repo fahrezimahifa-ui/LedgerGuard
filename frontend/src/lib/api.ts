@@ -32,6 +32,8 @@ export interface OverviewResponse {
     expected_loss_rate_bps: number;
     webhook_delivery_rate_pct: number;
     webhook_dlq_count: number;
+    active_holds_count?: number;
+    pending_approvals_count?: number;
   };
   trial_balance: TrialBalance;
   rate_limit: {
@@ -63,6 +65,8 @@ export interface AccountItem {
   ip_subnet: string;
   country: string;
   risk_tier: string;
+  is_frozen?: boolean;
+  frozen_reason?: string;
 }
 
 export interface JournalLine {
@@ -119,6 +123,7 @@ export interface FraudNode {
   betweenness: number;
   risk_score: number;
   risk_tier: string;
+  is_frozen?: boolean;
   flags: string[];
   x: number;
   y: number;
@@ -144,7 +149,105 @@ export interface FraudAlertItem {
   evidence_summary: string;
   total_exposure_cents: number;
   status: string;
+  notes?: string;
   detected_at: string;
+}
+
+export interface FraudRuleConfig {
+  smurf_min_cents: number;
+  smurf_max_cents: number;
+  smurf_min_count: number;
+  cycle_min_len: number;
+  cycle_max_len: number;
+  mule_min_shared: number;
+  auto_hold_score: number;
+  maker_checker_cents: number;
+}
+
+export interface HoldItem {
+  id: string;
+  hold_entry_id: string;
+  settlement_entry_id: string | null;
+  source_account_id: string;
+  destination_account_id: string;
+  amount_cents: number;
+  fee_cents: number;
+  description: string;
+  risk_score: number;
+  reason: string;
+  status: "HELD" | "RELEASED" | "REVERSED";
+  created_by_role: string;
+  resolved_by_role: string | null;
+  resolution_note: string;
+  created_at: string;
+  resolved_at: string | null;
+}
+
+export interface ApprovalItem {
+  id: string;
+  request_type: "TRANSFER" | "CREDIT_ORIGINATION";
+  summary: string;
+  amount_cents: number;
+  maker_role: string;
+  checker_role: string | null;
+  status: "PENDING" | "APPROVED" | "REJECTED";
+  reason: string;
+  result_ref: string | null;
+  created_at: string;
+  resolved_at: string | null;
+}
+
+export interface AuditEventItem {
+  id: number;
+  actor_role: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  detail: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface PolicySimResult {
+  pd_cutoff_pct: number;
+  macro_pd_multiplier: number;
+  macro_lgd_add_pct: number;
+  total_borrowers: number;
+  approved_borrowers: number;
+  declined_borrowers: number;
+  approval_rate_pct: number;
+  approved_ead_usd: number;
+  total_ead_usd: number;
+  base_el_usd: number;
+  stressed_portfolio_el_usd: number;
+  approved_el_usd: number;
+  el_reduction_pct: number;
+  defaults_captured_pct: number;
+  approved_el_rate_bps: number;
+}
+
+export type ActorRole = "OPERATOR" | "RISK_ANALYST" | "APPROVER" | "AUDITOR";
+
+const ROLE_STORAGE_KEY = "ledgerguard_actor_role";
+export function getActorRole(): ActorRole {
+  if (typeof window === "undefined") return "OPERATOR";
+  try {
+    const raw = window.localStorage.getItem(ROLE_STORAGE_KEY);
+    if (raw === "OPERATOR" || raw === "RISK_ANALYST" || raw === "APPROVER" || raw === "AUDITOR") {
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return "OPERATOR";
+}
+
+export function setActorRole(role: ActorRole): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(ROLE_STORAGE_KEY, role);
+  } catch {
+    // ignore
+  }
 }
 
 export interface FraudGraphResponse {
@@ -161,7 +264,9 @@ export interface FraudGraphResponse {
     open_alerts_count: number;
     total_exposure_cents: number;
     high_risk_nodes_count: number;
+    frozen_accounts_count?: number;
   };
+  rules?: FraudRuleConfig;
   generated_at: string;
 }
 
@@ -289,11 +394,13 @@ export interface WebhookDeliveryItem {
 }
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const role = getActorRole();
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     cache: "no-store",
     headers: {
       "Content-Type": "application/json",
+      "X-Actor-Role": role,
       ...(init?.headers || {}),
     },
   });
@@ -320,15 +427,18 @@ export async function postTransferRaw(
     fee_cents: number;
     description: string;
     entry_type?: "TRANSFER" | "SETTLEMENT";
+    enforce_risk_gate?: boolean;
   },
   idempotencyKey: string
-): Promise<{ status: number; data: TransferResult | { detail: string }; elapsedMs: number; rateRemaining: string | null }> {
+): Promise<{ status: number; data: TransferResult | Record<string, unknown> | { detail: string }; elapsedMs: number; rateRemaining: string | null }> {
   const start = performance.now();
+  const role = getActorRole();
   const res = await fetch(`${API_BASE}/api/transfers`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "Idempotency-Key": idempotencyKey,
+      "X-Actor-Role": role,
     },
     body: JSON.stringify(payload),
   });

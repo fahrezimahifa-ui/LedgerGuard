@@ -7,20 +7,31 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  ClipboardCheck,
   FileSpreadsheet,
+  FlaskConical,
   GitFork,
+  Landmark,
   Layers,
   Menu,
   Scale,
+  Search,
   ShieldAlert,
   Webhook,
   X,
 } from "lucide-react";
-import type { OverviewResponse } from "@/lib/api";
+import type { ActorRole, OverviewResponse } from "@/lib/api";
 import { type DisplayCurrency, formatMoneyFromCents } from "@/lib/format";
 import SegmentedControl from "@/components/SegmentedControl";
 
-export type TabKey = "overview" | "fraud" | "credit" | "webhooks" | "integrity";
+export type TabKey =
+  | "overview"
+  | "accounts"
+  | "fraud"
+  | "credit"
+  | "approvals"
+  | "webhooks"
+  | "integrity";
 
 const CURRENCY_OPTIONS = [
   { id: "USD", label: "USD" },
@@ -33,6 +44,11 @@ interface ShellProps {
   onPrefetchTab?: (tab: TabKey) => void;
   currency: DisplayCurrency;
   onToggleCurrency: (c: DisplayCurrency) => void;
+  role: ActorRole;
+  onChangeRole: (r: ActorRole) => void;
+  sseLive: boolean;
+  onOpenPalette: () => void;
+  onOpenLab: () => void;
   overview: OverviewResponse | null;
   children: React.ReactNode;
 }
@@ -52,16 +68,22 @@ const OVERVIEW_ITEM: NavItem = {
 };
 
 const NAV_GROUPS: Array<{
-  id: "risk" | "ops";
+  id: "ledger" | "risk" | "ops";
   title: string;
   items: NavItem[];
 }> = [
+  {
+    id: "ledger",
+    title: "Accounts",
+    items: [{ key: "accounts", label: "Accounts & GL", section: "Accounts", icon: Landmark }],
+  },
   {
     id: "risk",
     title: "Risk & compliance",
     items: [
       { key: "fraud", label: "Fraud graph", section: "Risk & compliance", icon: GitFork },
       { key: "credit", label: "Basel credit risk", section: "Risk & compliance", icon: Scale },
+      { key: "approvals", label: "Approvals & holds", section: "Risk & compliance", icon: ClipboardCheck },
     ],
   },
   {
@@ -74,7 +96,7 @@ const NAV_GROUPS: Array<{
   },
 ];
 
-const ALL_ITEMS: NavItem[] = [OVERVIEW_ITEM, ...NAV_GROUPS.flatMap((g) => g.items)];
+export const ALL_LEDGER_ITEMS: NavItem[] = [OVERVIEW_ITEM, ...NAV_GROUPS.flatMap((g) => g.items)];
 
 function BrandMark() {
   return (
@@ -97,12 +119,18 @@ export default function Shell({
   onPrefetchTab,
   currency,
   onToggleCurrency,
+  role,
+  onChangeRole,
+  sseLive,
+  onOpenPalette,
+  onOpenLab,
   overview,
   children,
 }: ShellProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
-  const [openGroups, setOpenGroups] = useState<Record<"risk" | "ops", boolean>>({
+  const [openGroups, setOpenGroups] = useState<Record<"ledger" | "risk" | "ops", boolean>>({
+    ledger: true,
     risk: true,
     ops: true,
   });
@@ -124,15 +152,16 @@ export default function Shell({
         ? "PostgreSQL + Redis"
         : "PostgreSQL"
       : "SQLite WAL";
-  const rlRemaining = overview?.rate_limit.remaining ?? 120;
-  const rlLimit = overview?.rate_limit.limit ?? 120;
   const openFraudCount = overview?.kpis.open_fraud_alerts ?? 0;
   const dlqCount = overview?.kpis.webhook_dlq_count ?? 0;
+  const queueBadgeCount =
+    (overview?.kpis.active_holds_count ?? 0) + (overview?.kpis.pending_approvals_count ?? 0);
 
-  const activeNav = ALL_ITEMS.find((n) => n.key === activeTab) ?? OVERVIEW_ITEM;
+  const activeNav = ALL_LEDGER_ITEMS.find((n) => n.key === activeTab) ?? OVERVIEW_ITEM;
 
   const getBadge = (key: TabKey) => {
     if (key === "fraud" && openFraudCount > 0) return openFraudCount;
+    if (key === "approvals" && queueBadgeCount > 0) return queueBadgeCount;
     if (key === "webhooks" && dlqCount > 0) return dlqCount;
     return null;
   };
@@ -157,7 +186,7 @@ export default function Shell({
         }}
         aria-current={isActive ? "page" : undefined}
         className={`tap-press group relative flex w-full items-center rounded-[8px] text-[13px] cursor-pointer ${
-          isMobile ? "min-h-[44px]" : "h-9"
+          isMobile ? "min-h-[42px]" : "h-8.5"
         } ${
           isCompact
             ? "justify-center px-0"
@@ -198,16 +227,10 @@ export default function Shell({
 
   const renderSidebarContent = (isMobile = false) => {
     const isCompact = collapsed && !isMobile;
-
     return (
       <div className="flex h-full flex-col justify-between bg-[var(--bg-sidebar)]">
         <div className="flex min-h-0 flex-1 flex-col">
-          {/* Brand Row + FinTrack Collapse Toggle */}
-          <div
-            className={`flex h-14 shrink-0 items-center ${
-              isCompact ? "justify-center px-2" : "justify-between px-4"
-            }`}
-          >
+          <div className={`flex h-14 shrink-0 items-center ${isCompact ? "justify-center px-2" : "justify-between px-4"}`}>
             <div className="flex min-w-0 items-center gap-2.5">
               <BrandMark />
               {!isCompact && (
@@ -216,13 +239,12 @@ export default function Shell({
                 </span>
               )}
             </div>
-
             {isMobile ? (
               <button
                 type="button"
                 onClick={() => setDrawerOpen(false)}
                 aria-label="Close navigation menu"
-                className="flex h-11 w-11 items-center justify-center rounded-[8px] text-[var(--text-secondary)] hover:bg-slate-900/[0.05]"
+                className="flex h-10 w-10 items-center justify-center rounded-[8px] text-[var(--text-secondary)] hover:bg-slate-900/[0.05]"
               >
                 <X className="h-4.5 w-4.5" strokeWidth={1.75} />
               </button>
@@ -253,15 +275,11 @@ export default function Shell({
             </div>
           )}
 
-          {/* Primary & Tree-Indented Grouped Navigation */}
           <nav
-            className={`flex-1 overflow-y-auto ${isCompact ? "px-2.5 py-2 space-y-2" : "px-3 py-2 space-y-4"}`}
+            className={`flex-1 overflow-y-auto ${isCompact ? "px-2.5 py-2 space-y-2" : "px-3 py-2 space-y-3.5"}`}
             aria-label="Primary console navigation"
           >
-            {/* Top-level primary route */}
             <div>{renderNavButton(OVERVIEW_ITEM, isMobile, false)}</div>
-
-            {/* Sentence-case collapsible groups with FinTrack tree indentation */}
             {NAV_GROUPS.map((group) => {
               const isOpen = openGroups[group.id];
               if (isCompact) {
@@ -275,9 +293,7 @@ export default function Shell({
                 <div key={group.id} className="space-y-1">
                   <button
                     type="button"
-                    onClick={() =>
-                      setOpenGroups((prev) => ({ ...prev, [group.id]: !prev[group.id] }))
-                    }
+                    onClick={() => setOpenGroups((prev) => ({ ...prev, [group.id]: !prev[group.id] }))}
                     aria-expanded={isOpen}
                     className="tap-press flex w-full items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
@@ -287,7 +303,6 @@ export default function Shell({
                       strokeWidth={1.8}
                     />
                   </button>
-
                   <div className="collapse-grid" data-open={isOpen ? "true" : "false"}>
                     <div className="collapse-inner">
                       <div className="ml-3.5 border-l border-slate-900/[0.08] pl-2 py-0.5 space-y-0.5">
@@ -301,25 +316,16 @@ export default function Shell({
           </nav>
         </div>
 
-        {/* Quiet 1-Line Runtime Footer (zero nested boxes) */}
         <div className="border-t border-[var(--border-subtle)] px-4 py-3 text-[11.5px] text-[var(--text-muted)]">
           {isCompact ? (
             <div className="flex justify-center" title={engineLabel}>
-              <span
-                className={`h-2 w-2 rounded-full ${balanced ? "bg-emerald-500" : "bg-rose-500"}`}
-                aria-hidden="true"
-              />
+              <span className={`h-2 w-2 rounded-full ${balanced ? "bg-emerald-500" : "bg-rose-500"}`} />
             </div>
           ) : (
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex min-w-0 items-center gap-2 text-[var(--text-secondary)]">
-                  <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      balanced ? "bg-emerald-500" : "bg-rose-500"
-                    }`}
-                    aria-hidden="true"
-                  />
+                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${balanced ? "bg-emerald-500" : "bg-rose-500"}`} />
                   <span className="truncate">{engineLabel}</span>
                 </span>
                 <span className="tabular-nums text-[var(--text-muted)]">
@@ -327,7 +333,10 @@ export default function Shell({
                 </span>
               </div>
               <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                <span>FX rate</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className={`h-1.5 w-1.5 rounded-full ${sseLive ? "bg-emerald-500" : "bg-slate-400"}`} />
+                  {sseLive ? "SSE live" : "Polling idle"}
+                </span>
                 <span className="tabular-nums">15,850 IDR</span>
               </div>
             </div>
@@ -339,10 +348,9 @@ export default function Shell({
 
   return (
     <div className="flex min-h-screen w-full overflow-x-clip bg-[var(--bg-canvas)]">
-      {/* Desktop Full-Height Rail Column + Viewport-Sticky Nested Scroll Sidebar */}
       <div
         className={`sidebar-rail hidden shrink-0 self-stretch border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] lg:block ${
-          collapsed ? "w-[68px]" : "w-[232px]"
+          collapsed ? "w-[68px]" : "w-[238px]"
         }`}
       >
         <aside className="sticky top-0 flex h-[100dvh] flex-col overflow-hidden">
@@ -350,73 +358,83 @@ export default function Shell({
         </aside>
       </div>
 
-      {/* Mobile & Tablet Drawer */}
       {drawerOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true" aria-label="Navigation menu">
-          <div
-            className="backdrop-enter fixed inset-0 bg-slate-950/25 backdrop-blur-[1px]"
-            onClick={() => setDrawerOpen(false)}
-            aria-hidden="true"
-          />
+          <div className="backdrop-enter fixed inset-0 bg-slate-950/25 backdrop-blur-[1px]" onClick={() => setDrawerOpen(false)} />
           <aside className="drawer-enter relative z-10 h-full w-[264px] max-w-[84vw] border-r border-[var(--border-subtle)] shadow-xl">
             {renderSidebarContent(true)}
           </aside>
         </div>
       )}
 
-      {/* Main Content Shell */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Crisp Minimal 56px Top Bar (Breadcrumb + Quiet Status + Currency Switcher) */}
-        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 px-4 backdrop-blur-md sm:px-6">
-          <div className="flex min-w-0 items-center gap-3">
+        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 px-4 backdrop-blur-md sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
               onClick={() => setDrawerOpen(true)}
               aria-label="Open navigation menu"
-              className="tap-press flex h-11 w-11 -ml-2 shrink-0 items-center justify-center rounded-[8px] text-[var(--text-secondary)] hover:bg-white hover:text-[var(--text-primary)] lg:hidden cursor-pointer"
+              className="tap-press flex h-10 w-10 -ml-2 shrink-0 items-center justify-center rounded-[8px] text-[var(--text-secondary)] hover:bg-white lg:hidden cursor-pointer"
             >
               <Menu className="h-5 w-5" strokeWidth={1.7} />
             </button>
-
             <nav key={activeTab} aria-label="Breadcrumb" className="value-swap flex min-w-0 items-center gap-1.5 text-[13px]">
-              <span className="hidden text-[var(--text-muted)] sm:inline">{activeNav.section}</span>
-              <ChevronRight className="hidden h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]/70 sm:inline" strokeWidth={1.7} />
+              <span className="hidden text-[var(--text-muted)] lg:inline">{activeNav.section}</span>
+              <ChevronRight className="hidden h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]/70 lg:inline" strokeWidth={1.7} />
               <h1 className="truncate font-medium tracking-[-0.01em] text-[var(--text-primary)]">
                 {activeNav.label}
               </h1>
             </nav>
           </div>
 
-          <div className="flex shrink-0 items-center gap-3">
-            {/* Quiet Non-Pill Accounting Proof */}
+          <div className="flex shrink-0 items-center gap-2">
             <div
-              title={
-                balanced
-                  ? `Double-entry invariant verified: Δ ${formatMoneyFromCents(0, currency)}`
-                  : `Ledger drift detected: Δ ${formatMoneyFromCents(deltaCents, currency)}`
-              }
-              className={`hidden items-center gap-1.5 text-[12px] sm:inline-flex ${
+              title={balanced ? `Δ ${formatMoneyFromCents(0, currency)}` : `Drift Δ ${formatMoneyFromCents(deltaCents, currency)}`}
+              className={`hidden items-center gap-1.5 text-[12px] xl:inline-flex ${
                 balanced ? "text-[var(--status-ok)]" : "text-[var(--status-danger)]"
               }`}
             >
-              {balanced ? (
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
-              ) : (
-                <ShieldAlert className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
-              )}
-              <span className="font-medium">
-                {balanced ? "Trial balance verified" : `Drift ${formatMoneyFromCents(deltaCents, currency)}`}
-              </span>
+              {balanced ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> : <ShieldAlert className="h-3.5 w-3.5 shrink-0" />}
+              <span className="font-medium">{balanced ? "Balanced" : "Drift"}</span>
             </div>
 
-            <span className="hidden h-3.5 w-px bg-[var(--border-strong)] md:inline-block" aria-hidden="true" />
+            {/* Demo RBAC Role Switcher */}
+            <select
+              value={role}
+              onChange={(e) => onChangeRole(e.target.value as ActorRole)}
+              aria-label="Simulated RBAC role"
+              title="Interactive demo role switcher (X-Actor-Role header)"
+              className="hidden h-8 rounded-[7px] border border-[var(--border-subtle)] bg-white px-2 text-[11.5px] font-medium text-[var(--text-secondary)] sm:block"
+            >
+              <option value="OPERATOR">Role: Operator</option>
+              <option value="RISK_ANALYST">Role: Risk Analyst</option>
+              <option value="APPROVER">Role: Approver</option>
+              <option value="AUDITOR">Role: Auditor</option>
+            </select>
 
-            {/* Quiet Rate Headroom */}
-            <div className="hidden text-[12px] text-[var(--text-muted)] tabular-nums md:inline-block">
-              <span className="text-[var(--text-secondary)] font-medium">{rlRemaining}</span>/{rlLimit} req
-            </div>
+            <button
+              type="button"
+              onClick={onOpenPalette}
+              aria-label="Open command palette"
+              className="btn-secondary inline-flex h-8 shrink-0 items-center gap-1.5 px-2 text-[12px] text-[var(--text-secondary)]"
+            >
+              <Search className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <kbd className="hidden rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-well)] px-1 text-[10px] text-[var(--text-muted)] md:inline">
+                ⌘K
+              </kbd>
+            </button>
 
-            {/* Crisp Concentric Sliding-Pill Segmented Currency Control */}
+            <button
+              type="button"
+              onClick={onOpenLab}
+              aria-label="Open Chaos and Stress Lab"
+              title="Chaos & simulation lab"
+              className="btn-secondary inline-flex h-8 shrink-0 items-center gap-1.5 px-2.5 text-[12px] font-medium text-[var(--text-secondary)]"
+            >
+              <FlaskConical className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" strokeWidth={1.75} />
+              <span className="hidden sm:inline">Lab</span>
+            </button>
+
             <SegmentedControl
               options={CURRENCY_OPTIONS}
               value={currency}

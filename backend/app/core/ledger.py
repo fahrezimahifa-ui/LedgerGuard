@@ -14,10 +14,19 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.db.models import Account, IdempotencyRecord, JournalEntry, LedgerLine
+from app.db.models import (
+    Account,
+    AuditEvent,
+    FraudRuleConfig,
+    HoldRecord,
+    IdempotencyRecord,
+    JournalEntry,
+    LedgerLine,
+)
 
 FEE_REVENUE_ACCOUNT_ID = "ACC-FEE-REV"
 TREASURY_ACCOUNT_ID = "ACC-TREASURY"
+ESCROW_ACCOUNT_ID = "ACC-ESCROW"
 
 # Module-level lock used only when running on SQLite to serialize concurrent async writes
 # cleanly without `database is locked`, while PostgreSQL relies on row-level FOR UPDATE.
@@ -410,3 +419,258 @@ async def verify_trial_balance(session: AsyncSession, use_cache: bool = False) -
     _tb_cache = result
     _tb_cache_version = _ledger_write_version
     return result
+
+
+async def record_audit_event(
+    session: AsyncSession,
+    actor_role: str,
+    action: str,
+    target_type: str,
+    target_id: str,
+    detail: dict[str, Any] | None = None,
+) -> AuditEvent:
+    ev = AuditEvent(
+        actor_role=actor_role or "SYSTEM",
+        action=action,
+        target_type=target_type,
+        target_id=target_id,
+        detail_json=json.dumps(detail or {}, separators=(",", ":")),
+        created_at=datetime.now(timezone.utc),
+    )
+    session.add(ev)
+    await session.commit()
+    return ev
+
+
+async def get_fraud_rules(session: AsyncSession) -> FraudRuleConfig:
+    rules = await session.get(FraudRuleConfig, "default")
+    if rules is None:
+        rules = FraudRuleConfig(id="default", updated_at=datetime.now(timezone.utc))
+        session.add(rules)
+        await session.commit()
+        await session.refresh(rules)
+    return rules
+
+
+async def assess_pre_posting_risk(
+    session: AsyncSession,
+    source_account_id: str,
+    destination_account_id: str,
+    amount_cents: int,
+    fee_cents: int = 0,
+    entry_type: str = "TRANSFER",
+) -> dict[str, Any]:
+    """Closed-loop pre-posting risk gate checking frozen accounts, funds, structuring, mule risk & approval limits."""
+    src = await session.get(Account, source_account_id)
+    dst = await session.get(Account, destination_account_id)
+    if src is None:
+        raise HTTPException(status_code=404, detail=f"Account '{source_account_id}' not found.")
+    if dst is None:
+        raise HTTPException(status_code=404, detail=f"Account '{destination_account_id}' not found.")
+
+    if getattr(src, "is_frozen", False):
+        raise HTTPException(
+            status_code=423,
+            detail=f"Source account {src.id} is frozen ({src.frozen_reason or 'Compliance hold'}).",
+        )
+    if getattr(dst, "is_frozen", False):
+        raise HTTPException(
+            status_code=423,
+            detail=f"Destination account {dst.id} is frozen ({dst.frozen_reason or 'Compliance hold'}).",
+        )
+
+    total_debit = amount_cents + fee_cents
+    if not src.allow_negative and src.balance_cents < total_debit:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Insufficient funds in {src.id}: available "
+                f"${src.balance_cents / 100:,.2f}, required ${total_debit / 100:,.2f}."
+            ),
+        )
+
+    rules = await get_fraud_rules(session)
+    score = 8.0
+    reasons: list[str] = []
+
+    if entry_type in {"TRANSFER", "SETTLEMENT"}:
+        if src.risk_tier == "HIGH":
+            score += 42.0
+            reasons.append(f"High-risk source profile ({src.id})")
+        if dst.risk_tier == "HIGH":
+            score += 30.0
+            reasons.append(f"High-risk destination ({dst.id})")
+        if src.device_fingerprint and not src.device_fingerprint.startswith("DEV-CLEAN"):
+            if dst.device_fingerprint == src.device_fingerprint:
+                score += 28.0
+                reasons.append("Shared non-clean device fingerprint")
+        if rules.smurf_min_cents <= amount_cents <= rules.smurf_max_cents:
+            # Count recent structured transfers from this source
+            recent_structured = int(
+                (
+                    await session.execute(
+                        select(func.count(JournalEntry.id)).where(
+                            JournalEntry.source_account_id == source_account_id,
+                            JournalEntry.total_amount_cents >= rules.smurf_min_cents,
+                            JournalEntry.total_amount_cents <= rules.smurf_max_cents,
+                        )
+                    )
+                ).scalar()
+                or 0
+            )
+            if recent_structured + 1 >= rules.smurf_min_count:
+                score += 62.0
+                reasons.append(
+                    f"Structuring velocity alert ({recent_structured + 1} tx in ${rules.smurf_min_cents/100:,.0f}–${rules.smurf_max_cents/100:,.0f} band)"
+                )
+            else:
+                score += 18.0
+                reasons.append("Inside reporting-evasion monitoring band")
+
+    score = round(min(99.0, score), 1)
+    requires_hold = entry_type in {"TRANSFER", "SETTLEMENT"} and score >= float(rules.auto_hold_score)
+    requires_approval = (
+        entry_type in {"TRANSFER", "SETTLEMENT"}
+        and not requires_hold
+        and amount_cents >= int(rules.maker_checker_cents)
+    )
+    return {
+        "risk_score": score,
+        "reasons": reasons,
+        "requires_hold": requires_hold,
+        "requires_approval": requires_approval,
+        "auto_hold_score": float(rules.auto_hold_score),
+        "maker_checker_cents": int(rules.maker_checker_cents),
+    }
+
+
+async def place_hold(
+    session: AsyncSession,
+    source_account_id: str,
+    destination_account_id: str,
+    amount_cents: int,
+    fee_cents: int,
+    description: str,
+    risk_score: float,
+    reason: str,
+    actor_role: str = "OPERATOR",
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """2-phase Phase 1: lock (amount + fee) from source inside ACC-ESCROW (balanced double-entry)."""
+    total_lock = amount_cents + fee_cents
+    hold_res = await post_transfer(
+        session=session,
+        source_account_id=source_account_id,
+        destination_account_id=ESCROW_ACCOUNT_ID,
+        amount_cents=total_lock,
+        fee_cents=0,
+        idempotency_key=idempotency_key,
+        description=f"[ESCROW HOLD] {description or reason}",
+        entry_type="ESCROW_HOLD",
+        fraud_score=risk_score,
+        fraud_flag=True,
+    )
+    hold_id = f"HLD-{uuid.uuid4().hex[:8].upper()}"
+    now = datetime.now(timezone.utc)
+    rec = HoldRecord(
+        id=hold_id,
+        hold_entry_id=hold_res.journal_entry_id,
+        source_account_id=source_account_id,
+        destination_account_id=destination_account_id,
+        amount_cents=amount_cents,
+        fee_cents=fee_cents,
+        description=description,
+        risk_score=risk_score,
+        reason=reason,
+        status="HELD",
+        created_by_role=actor_role,
+        created_at=now,
+    )
+    session.add(rec)
+    await session.commit()
+    return {
+        "hold_id": hold_id,
+        "status": "HELD",
+        "journal_entry_id": hold_res.journal_entry_id,
+        "reference": hold_res.reference,
+        "entry_type": "ESCROW_HOLD",
+        "idempotency_key": hold_res.idempotency_key,
+        "idempotent_replay": hold_res.idempotent_replay,
+        "source_account_id": source_account_id,
+        "destination_account_id": destination_account_id,
+        "escrow_account_id": ESCROW_ACCOUNT_ID,
+        "amount_cents": amount_cents,
+        "fee_cents": fee_cents,
+        "risk_score": risk_score,
+        "reason": reason,
+        "lines": hold_res.lines,
+        "created_at": now.isoformat(),
+    }
+
+
+async def release_hold(
+    session: AsyncSession,
+    hold_id: str,
+    actor_role: str = "APPROVER",
+    note: str = "",
+) -> dict[str, Any]:
+    """2-phase Phase 2a: release held funds from ACC-ESCROW to destination + fee revenue GL."""
+    hold = await session.get(HoldRecord, hold_id)
+    if hold is None:
+        raise HTTPException(status_code=404, detail="Hold record not found.")
+    if hold.status != "HELD":
+        raise HTTPException(status_code=409, detail=f"Hold {hold_id} is already {hold.status}.")
+
+    res = await post_transfer(
+        session=session,
+        source_account_id=ESCROW_ACCOUNT_ID,
+        destination_account_id=hold.destination_account_id,
+        amount_cents=hold.amount_cents,
+        fee_cents=hold.fee_cents,
+        idempotency_key=f"REL-{hold_id}",
+        description=f"[HOLD RELEASED] {hold.description or hold.id}",
+        entry_type="SETTLEMENT",
+        fraud_score=hold.risk_score,
+        fraud_flag=False,
+    )
+    hold.status = "RELEASED"
+    hold.settlement_entry_id = res.journal_entry_id
+    hold.resolved_by_role = actor_role
+    hold.resolution_note = note or "Approved and released to beneficiary"
+    hold.resolved_at = datetime.now(timezone.utc)
+    await session.commit()
+    return {"hold_id": hold.id, "status": hold.status, "settlement": res.to_dict()}
+
+
+async def reverse_hold(
+    session: AsyncSession,
+    hold_id: str,
+    actor_role: str = "APPROVER",
+    note: str = "",
+) -> dict[str, Any]:
+    """2-phase Phase 2b: reverse held funds from ACC-ESCROW back to source account."""
+    hold = await session.get(HoldRecord, hold_id)
+    if hold is None:
+        raise HTTPException(status_code=404, detail="Hold record not found.")
+    if hold.status != "HELD":
+        raise HTTPException(status_code=409, detail=f"Hold {hold_id} is already {hold.status}.")
+
+    res = await post_transfer(
+        session=session,
+        source_account_id=ESCROW_ACCOUNT_ID,
+        destination_account_id=hold.source_account_id,
+        amount_cents=hold.amount_cents + hold.fee_cents,
+        fee_cents=0,
+        idempotency_key=f"REV-{hold_id}",
+        description=f"[HOLD REVERSED] {hold.description or hold.id}",
+        entry_type="REVERSAL",
+        fraud_score=hold.risk_score,
+        fraud_flag=True,
+    )
+    hold.status = "REVERSED"
+    hold.settlement_entry_id = res.journal_entry_id
+    hold.resolved_by_role = actor_role
+    hold.resolution_note = note or "Declined and refunded to sender"
+    hold.resolved_at = datetime.now(timezone.utc)
+    await session.commit()
+    return {"hold_id": hold.id, "status": hold.status, "reversal": res.to_dict()}

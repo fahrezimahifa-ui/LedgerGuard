@@ -247,3 +247,23 @@ async def replay_delivery(session: AsyncSession, delivery_id: str) -> WebhookDel
     await session.commit()
 
     return await attempt_delivery(session, delivery.id, exhaust_retries=True)
+
+
+async def process_due_retries(session: AsyncSession) -> int:
+    """Retry webhook deliveries whose exponential backoff window has elapsed."""
+    now = datetime.now(timezone.utc)
+    stmt = (
+        select(WebhookDelivery)
+        .where(
+            WebhookDelivery.status == "RETRYING",
+            WebhookDelivery.next_retry_at.is_not(None),
+            WebhookDelivery.next_retry_at <= now,
+        )
+        .limit(10)
+    )
+    due = (await session.execute(stmt)).scalars().all()
+    count = 0
+    for d in due:
+        await attempt_delivery(session, d.id, exhaust_retries=False)
+        count += 1
+    return count

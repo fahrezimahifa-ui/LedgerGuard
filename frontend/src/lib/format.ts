@@ -58,9 +58,33 @@ export function randomIdemKey(prefix = "lg"): string {
   return `${prefix}-${Date.now().toString(36).toUpperCase()}-${rand}`;
 }
 
+const ACRONYMS = new Set([
+  "BNPL",
+  "SME",
+  "SAR",
+  "AML",
+  "KYC",
+  "PD",
+  "LGD",
+  "EAD",
+  "PSI",
+  "GL",
+  "ID",
+  "US",
+  "SG",
+  "DLQ",
+  "HMAC",
+  "API",
+]);
+
 export function humanizeLabel(raw: string): string {
   return raw
     .replace(/_/g, " ")
-    .toLowerCase()
-    .replace(/\b\w/g, (c) => c.toUpperCase());
+    .split(/\s+/)
+    .map((word) => {
+      const upper = word.toUpperCase();
+      if (ACRONYMS.has(upper)) return upper;
+      return word.toLowerCase().replace(/^[a-z]/, (c) => c.toUpperCase());
+    })
+    .join(" ");
 }

@@ -11,7 +11,7 @@ import networkx as nx
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Account, FraudAlert, JournalEntry
+from app.db.models import Account, FraudAlert, FraudRuleConfig, JournalEntry
 
 SYSTEM_EXCLUDE = {"ACC-TREASURY", "ACC-FEE-REV", "ACC-SETTLEMENT"}
 
@@ -94,6 +94,18 @@ def _deterministic_layout(G: nx.DiGraph, cycle_nodes: set[str], hub_nodes: set[s
 
 
 async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True) -> dict[str, Any]:
+    rules = await session.get(FraudRuleConfig, "default")
+    smurf_min = int(rules.smurf_min_cents) if rules else 80_000
+    smurf_max = int(rules.smurf_max_cents) if rules else 99_999
+    smurf_cnt = int(rules.smurf_min_count) if rules else 4
+    cyc_min = int(rules.cycle_min_len) if rules else 3
+    cyc_max = int(rules.cycle_max_len) if rules else 5
+    mule_min = int(rules.mule_min_shared) if rules else 3
+
+    existing_alerts = {
+        a.id: a for a in (await session.execute(select(FraudAlert))).scalars().all()
+    }
+
     accounts = (await session.execute(select(Account))).scalars().all()
     account_map = {a.id: a for a in accounts if a.id not in SYSTEM_EXCLUDE}
 
@@ -142,8 +154,8 @@ async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True
         pagerank = {n: 0.0 for n in G.nodes()}
         betweenness = {n: 0.0 for n in G.nodes()}
 
-    # 1. Circular laundering rings (length 3 to 5)
-    raw_cycles = [c for c in nx.simple_cycles(G, length_bound=5) if len(c) >= 3]
+    # 1. Circular laundering rings (configurable length bounds)
+    raw_cycles = [c for c in nx.simple_cycles(G, length_bound=cyc_max) if len(c) >= cyc_min]
     # Deduplicate rotated cycles canonically
     seen_cycles: set[tuple[str, ...]] = set()
     detected_cycles: list[list[str]] = []
@@ -179,12 +191,12 @@ async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True
             }
         )
 
-    # 2. Smurfing / Structuring bursts (>= 4 outgoing transfers in [$800, $999] reporting-evasion band)
+    # 2. Smurfing / Structuring bursts (configurable reporting-evasion band)
     smurf_nodes: set[str] = set()
     smurf_edges: set[tuple[str, str]] = set()
     for acc_id, tx_list in outgoing_by_acc.items():
-        structured = [t for t in tx_list if 80_000 <= int(t.total_amount_cents) <= 99_999]
-        if len(structured) >= 4:
+        structured = [t for t in tx_list if smurf_min <= int(t.total_amount_cents) <= smurf_max]
+        if len(structured) >= smurf_cnt:
             smurf_nodes.add(acc_id)
             targets = sorted({t.destination_account_id for t in structured if t.destination_account_id})
             for dst in targets:
@@ -198,15 +210,15 @@ async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True
                     "risk_score": min(92.0, 74.0 + len(structured) * 3.0),
                     "involved_accounts": [acc_id] + targets,
                     "evidence_summary": (
-                        f"{len(structured)} structured transfers between $800–$999 "
-                        f"(just under $1,000 reporting threshold) sent to {', '.join(targets)}."
+                        f"{len(structured)} structured transfers between ${smurf_min/100:,.0f}–${smurf_max/100:,.0f} "
+                        f"sent to {', '.join(targets)}."
                     ),
                     "total_exposure_cents": int(exposure),
                     "status": "OPEN",
                 }
             )
 
-    # 3. Shared-device mule hub clusters (multiple accounts sharing non-clean device fingerprint)
+    # 3. Shared-device mule hub clusters (configurable minimum shared accounts)
     device_clusters: dict[str, list[str]] = defaultdict(list)
     for acc_id, acc in account_map.items():
         if acc.device_fingerprint and not acc.device_fingerprint.startswith("DEV-CLEAN"):
@@ -215,7 +227,7 @@ async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True
     hub_nodes: set[str] = set()
     hub_edges: set[tuple[str, str]] = set()
     for dev_fp, members in device_clusters.items():
-        if len(members) >= 3:
+        if len(members) >= mule_min:
             hub_nodes.update(members)
             # Include immediate fan-in target hubs
             targets: set[str] = set()
@@ -283,6 +295,7 @@ async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True
                 "betweenness": round(float(bw), 4),
                 "risk_score": risk_score,
                 "risk_tier": "CRITICAL" if risk_score >= 80 else ("HIGH" if risk_score >= 55 else ("MEDIUM" if risk_score >= 30 else "LOW")),
+                "is_frozen": bool(getattr(acc, "is_frozen", False)),
                 "flags": flags,
                 "x": pos["x"],
                 "y": pos["y"],
@@ -307,6 +320,15 @@ async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True
             }
         )
 
+    # Preserve analyst triage status & notes on matching alert IDs
+    for a in alerts_payload:
+        prev = existing_alerts.get(a["id"])
+        if prev is not None:
+            a["status"] = prev.status
+            a["notes"] = getattr(prev, "notes", "") or ""
+        else:
+            a["notes"] = ""
+
     # Sort alerts by severity/risk descending
     alerts_payload.sort(key=lambda a: a["risk_score"], reverse=True)
 
@@ -324,12 +346,15 @@ async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True
                     evidence_summary=a["evidence_summary"],
                     total_exposure_cents=a["total_exposure_cents"],
                     status=a["status"],
+                    notes=a["notes"],
                     detected_at=now,
+                    updated_at=now,
                 )
             )
         await session.commit()
 
-    total_exposure = sum(a["total_exposure_cents"] for a in alerts_payload)
+    open_statuses = {"OPEN", "INVESTIGATING"}
+    total_exposure = sum(a["total_exposure_cents"] for a in alerts_payload if a["status"] in open_statuses)
     return {
         "nodes": node_rows,
         "edges": edge_rows,
@@ -341,17 +366,128 @@ async def analyze_fraud_graph(session: AsyncSession, persist_alerts: bool = True
             }
             for a in alerts_payload
         ],
+        "rules": {
+            "smurf_min_cents": smurf_min,
+            "smurf_max_cents": smurf_max,
+            "smurf_min_count": smurf_cnt,
+            "cycle_min_len": cyc_min,
+            "cycle_max_len": cyc_max,
+            "mule_min_shared": mule_min,
+            "auto_hold_score": float(rules.auto_hold_score) if rules else 65.0,
+            "maker_checker_cents": int(rules.maker_checker_cents) if rules else 2_500_000,
+        },
         "summary": {
             "total_nodes": len(node_rows),
             "total_edges": len(edge_rows),
             "circular_rings_count": len(detected_cycles),
             "smurfing_alerts_count": sum(1 for a in alerts_payload if a["pattern_type"] == "SMURFING_STRUCTURING"),
             "mule_clusters_count": sum(1 for a in alerts_payload if a["pattern_type"] == "MULE_HUB_CLUSTER"),
-            "open_alerts_count": len(alerts_payload),
+            "open_alerts_count": sum(1 for a in alerts_payload if a["status"] in open_statuses),
             "total_exposure_cents": int(total_exposure),
             "high_risk_nodes_count": sum(1 for n in node_rows if n["risk_score"] >= 55),
+            "frozen_accounts_count": sum(1 for n in node_rows if n["is_frozen"]),
         },
         "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+async def build_sar_report(session: AsyncSession, alert_id: str) -> dict[str, Any] | None:
+    """Build a structured FinCEN-style Suspicious Activity Report grounded strictly in database evidence."""
+    alert = await session.get(FraudAlert, alert_id)
+    if alert is None:
+        # Refresh read-only graph fallback if alert hasn't been persisted yet
+        graph = await analyze_fraud_graph(session, persist_alerts=False)
+        found = next((a for a in graph["alerts"] if a["id"] == alert_id), None)
+        if found is None:
+            return None
+        involved = found["involved_accounts"]
+        pattern = found["pattern_type"]
+        severity = found["severity"]
+        risk_score = found["risk_score"]
+        exposure = found["total_exposure_cents"]
+        summary_text = found["evidence_summary"]
+        status = found["status"]
+        notes = found.get("notes", "")
+    else:
+        involved = json.loads(alert.involved_accounts_json)
+        pattern = alert.pattern_type
+        severity = alert.severity
+        risk_score = alert.risk_score
+        exposure = alert.total_exposure_cents
+        summary_text = alert.evidence_summary
+        status = alert.status
+        notes = getattr(alert, "notes", "") or ""
+
+    accts = (
+        await session.execute(select(Account).where(Account.id.in_(involved)))
+    ).scalars().all()
+    txns = (
+        await session.execute(
+            select(JournalEntry)
+            .where(
+                JournalEntry.source_account_id.in_(involved)
+                | JournalEntry.destination_account_id.in_(involved)
+            )
+            .order_by(JournalEntry.created_at.desc())
+            .limit(20)
+        )
+    ).scalars().all()
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    report_lines = [
+        f"# Suspicious Activity Report (SAR) Draft: {alert_id}",
+        f"Generated: {now_iso}",
+        f"Pattern: {pattern} | Severity: {severity} | Risk Score: {risk_score:.1f}/100 | Status: {status}",
+        f"Total Flagged Exposure: USD {exposure / 100:,.2f}",
+        "",
+        "## Evidence Summary",
+        summary_text,
+    ]
+    if notes:
+        report_lines.extend(["", "## Analyst Notes", notes])
+    report_lines.extend(["", "## Involved Accounts"])
+    for a in accts:
+        report_lines.append(
+            f"- {a.id} ({a.name}, {a.country}) | Balance: ${a.balance_cents/100:,.2f} | Device: {a.device_fingerprint} | Frozen: {bool(getattr(a, 'is_frozen', False))}"
+        )
+    report_lines.extend(["", "## Related Ledger Activity (Latest 20)"])
+    for t in txns:
+        report_lines.append(
+            f"- {t.reference} | {t.source_account_id} -> {t.destination_account_id} | ${t.total_amount_cents/100:,.2f} | {t.entry_type} | {t.created_at.isoformat() if t.created_at else ''}"
+        )
+
+    return {
+        "alert_id": alert_id,
+        "generated_at": now_iso,
+        "pattern_type": pattern,
+        "severity": severity,
+        "risk_score": risk_score,
+        "status": status,
+        "total_exposure_usd": round(exposure / 100.0, 2),
+        "involved_accounts": [
+            {
+                "id": a.id,
+                "name": a.name,
+                "country": a.country,
+                "balance_cents": int(a.balance_cents),
+                "device_fingerprint": a.device_fingerprint,
+                "ip_subnet": a.ip_subnet,
+                "is_frozen": bool(getattr(a, "is_frozen", False)),
+            }
+            for a in accts
+        ],
+        "related_transfers": [
+            {
+                "reference": t.reference,
+                "source_account_id": t.source_account_id,
+                "destination_account_id": t.destination_account_id,
+                "amount_cents": int(t.total_amount_cents),
+                "entry_type": t.entry_type,
+                "created_at": t.created_at.isoformat() if t.created_at else "",
+            }
+            for t in txns
+        ],
+        "markdown": "\n".join(report_lines),
     }
 
 

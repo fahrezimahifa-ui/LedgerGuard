@@ -37,6 +37,8 @@ class Account(Base):
     ip_subnet: Mapped[str] = mapped_column(String(32), nullable=False, default="10.0.0.0/24")
     country: Mapped[str] = mapped_column(String(8), nullable=False, default="US")
     risk_tier: Mapped[str] = mapped_column(String(16), nullable=False, default="LOW")
+    is_frozen: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    frozen_reason: Mapped[str] = mapped_column(String(256), nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
     lines: Mapped[list[LedgerLine]] = relationship(back_populates="account")
@@ -149,7 +151,9 @@ class FraudAlert(Base):
     evidence_summary: Mapped[str] = mapped_column(String(512), nullable=False)
     total_exposure_cents: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="OPEN")
+    notes: Mapped[str] = mapped_column(String(512), nullable=False, default="")
     detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
 class BorrowerLoan(Base):
@@ -174,3 +178,68 @@ class BorrowerLoan(Base):
     risk_grade: Mapped[str] = mapped_column(String(4), nullable=False, index=True)
     defaulted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class HoldRecord(Base):
+    __tablename__ = "holds"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    hold_entry_id: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    settlement_entry_id: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    source_account_id: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    destination_account_id: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    fee_cents: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    description: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    risk_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    reason: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="HELD", index=True)  # HELD, RELEASED, REVERSED
+    created_by_role: Mapped[str] = mapped_column(String(24), nullable=False, default="OPERATOR")
+    resolved_by_role: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    resolution_note: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    actor_role: Mapped[str] = mapped_column(String(24), nullable=False, default="SYSTEM", index=True)
+    action: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    target_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    target_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    detail_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
+
+
+class ApprovalRequest(Base):
+    __tablename__ = "approval_requests"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    request_type: Mapped[str] = mapped_column(String(32), nullable=False)  # TRANSFER | CREDIT_ORIGINATION
+    summary: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    maker_role: Mapped[str] = mapped_column(String(24), nullable=False, default="OPERATOR")
+    checker_role: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="PENDING", index=True)  # PENDING, APPROVED, REJECTED
+    reason: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    result_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class FraudRuleConfig(Base):
+    __tablename__ = "fraud_rules"
+
+    id: Mapped[str] = mapped_column(String(24), primary_key=True, default="default")
+    smurf_min_cents: Mapped[int] = mapped_column(BigInteger, nullable=False, default=80_000)
+    smurf_max_cents: Mapped[int] = mapped_column(BigInteger, nullable=False, default=99_999)
+    smurf_min_count: Mapped[int] = mapped_column(Integer, nullable=False, default=4)
+    cycle_min_len: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    cycle_max_len: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    mule_min_shared: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    auto_hold_score: Mapped[float] = mapped_column(Float, nullable=False, default=65.0)
+    maker_checker_cents: Mapped[int] = mapped_column(BigInteger, nullable=False, default=2_500_000)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)

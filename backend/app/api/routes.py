@@ -9,12 +9,19 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import get_settings
-from app.core.ledger import post_transfer, verify_trial_balance
+from app.core.events import live_broker
+from app.core.ledger import (
+    assess_pre_posting_risk,
+    place_hold,
+    post_transfer,
+    record_audit_event,
+    verify_trial_balance,
+)
 from app.core.queue import event_queue
 from app.core.rate_limiter import rate_limiter
 from app.core.security import csv_safe_cell, extract_client_ip
@@ -22,8 +29,10 @@ from app.core.webhooks import attempt_delivery, dispatch_event, replay_delivery,
 from app.db.base import get_db
 from app.db.models import (
     Account,
+    ApprovalRequest,
     BorrowerLoan,
     FraudAlert,
+    HoldRecord,
     JournalEntry,
     WebhookDelivery,
     WebhookEndpoint,
@@ -94,8 +103,20 @@ async def get_overview(request: Request, session: AsyncSession = Depends(get_db)
     alert_stmt = select(
         func.count(FraudAlert.id),
         func.coalesce(func.sum(FraudAlert.total_exposure_cents), 0),
-    ).where(FraudAlert.status == "OPEN")
+    ).where(FraudAlert.status.in_(["OPEN", "INVESTIGATING"]))
     open_alerts, fraud_exposure = (await session.execute(alert_stmt)).one()
+
+    active_holds = int(
+        (await session.execute(select(func.count(HoldRecord.id)).where(HoldRecord.status == "HELD"))).scalar() or 0
+    )
+    pending_approvals = int(
+        (
+            await session.execute(
+                select(func.count(ApprovalRequest.id)).where(ApprovalRequest.status == "PENDING")
+            )
+        ).scalar()
+        or 0
+    )
 
     wh_rows = (
         await session.execute(
@@ -126,6 +147,8 @@ async def get_overview(request: Request, session: AsyncSession = Depends(get_db)
             "expected_loss_rate_bps": credit_summary["expected_loss_rate_bps"],
             "webhook_delivery_rate_pct": round((wh_delivered / wh_total * 100.0), 1) if wh_total else 100.0,
             "webhook_dlq_count": wh_counts.get("DLQ", 0),
+            "active_holds_count": active_holds,
+            "pending_approvals_count": pending_approvals,
         },
         "trial_balance": tb,
         "rate_limit": rl_status,
@@ -153,6 +176,8 @@ async def list_accounts(session: AsyncSession = Depends(get_db)) -> dict[str, An
                 "ip_subnet": a.ip_subnet,
                 "country": a.country,
                 "risk_tier": a.risk_tier,
+                "is_frozen": bool(getattr(a, "is_frozen", False)),
+                "frozen_reason": getattr(a, "frozen_reason", "") or "",
             }
             for a in rows
         ]
@@ -164,6 +189,8 @@ async def list_journal_entries(
     limit: int = Query(default=35, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     entry_type: str | None = Query(default=None),
+    q: str | None = Query(default=None, max_length=64),
+    account_id: str | None = Query(default=None, max_length=48),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     base_q = select(JournalEntry).options(selectinload(JournalEntry.lines))
@@ -171,6 +198,23 @@ async def list_journal_entries(
     if entry_type and entry_type != "ALL":
         base_q = base_q.where(JournalEntry.entry_type == entry_type)
         count_q = count_q.where(JournalEntry.entry_type == entry_type)
+    if account_id:
+        cond = or_(
+            JournalEntry.source_account_id == account_id,
+            JournalEntry.destination_account_id == account_id,
+        )
+        base_q = base_q.where(cond)
+        count_q = count_q.where(cond)
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        cond_q = or_(
+            JournalEntry.reference.ilike(like),
+            JournalEntry.description.ilike(like),
+            JournalEntry.source_account_id.ilike(like),
+            JournalEntry.destination_account_id.ilike(like),
+        )
+        base_q = base_q.where(cond_q)
+        count_q = count_q.where(cond_q)
 
     total = int((await session.execute(count_q)).scalar() or 0)
     entries = (
@@ -223,9 +267,11 @@ async def create_transfer(
     request: Request,
     response: Response,
     idempotency_key_header: str | None = Header(default=None, alias="Idempotency-Key"),
+    x_actor_role: str | None = Header(default=None, alias="X-Actor-Role"),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
     settings = get_settings()
+    actor = (x_actor_role or "OPERATOR").upper().strip()
     rl = await rate_limiter.check(
         _client_key(request, "transfers"),
         limit=settings.rate_limit_requests,
@@ -243,6 +289,76 @@ async def create_transfer(
         )
 
     idem_key = idempotency_key_header or payload.idempotency_key
+
+    # Closed-loop pre-posting risk gate (skips idempotent replay checks so replays return cached 200)
+    if payload.enforce_risk_gate and payload.entry_type in {"TRANSFER", "SETTLEMENT"}:
+        from app.db.models import IdempotencyRecord
+
+        is_existing_idem = bool(idem_key and await session.get(IdempotencyRecord, idem_key))
+        if not is_existing_idem:
+            risk = await assess_pre_posting_risk(
+                session=session,
+                source_account_id=payload.source_account_id,
+                destination_account_id=payload.destination_account_id,
+                amount_cents=payload.amount_cents,
+                fee_cents=payload.fee_cents,
+                entry_type=payload.entry_type,
+            )
+            if risk["requires_hold"]:
+                hold = await place_hold(
+                    session=session,
+                    source_account_id=payload.source_account_id,
+                    destination_account_id=payload.destination_account_id,
+                    amount_cents=payload.amount_cents,
+                    fee_cents=payload.fee_cents,
+                    description=payload.description,
+                    risk_score=risk["risk_score"],
+                    reason="; ".join(risk["reasons"]) or "High risk score escrow hold",
+                    actor_role=actor,
+                    idempotency_key=idem_key,
+                )
+                await record_audit_event(
+                    session,
+                    actor,
+                    "TRANSFER_HELD",
+                    "HOLD",
+                    hold["hold_id"],
+                    {"risk_score": risk["risk_score"], "reasons": risk["reasons"]},
+                )
+                live_broker.publish("hold.created", {"hold_id": hold["hold_id"], "risk_score": risk["risk_score"]})
+                return JSONResponse(status_code=202, content=hold, headers=rl_headers)
+
+            if risk["requires_approval"] and actor != "APPROVER":
+                req_id = f"APR-{uuid.uuid4().hex[:8].upper()}"
+                apr = ApprovalRequest(
+                    id=req_id,
+                    request_type="TRANSFER",
+                    summary=f"{payload.source_account_id} → {payload.destination_account_id} (${payload.amount_cents/100:,.2f})",
+                    payload_json=json.dumps(payload.model_dump()),
+                    amount_cents=payload.amount_cents,
+                    maker_role=actor,
+                    status="PENDING",
+                    reason=f"Exceeds maker-checker limit (${risk['maker_checker_cents']/100:,.0f})",
+                    created_at=datetime.now(timezone.utc),
+                )
+                session.add(apr)
+                await session.commit()
+                await record_audit_event(
+                    session, actor, "APPROVAL_REQUESTED", "APPROVAL", req_id, {"amount_cents": payload.amount_cents}
+                )
+                live_broker.publish("approval.updated", {"id": req_id, "status": "PENDING"})
+                return JSONResponse(
+                    status_code=202,
+                    content={
+                        "status": "PENDING_APPROVAL",
+                        "approval_id": req_id,
+                        "maker_role": actor,
+                        "amount_cents": payload.amount_cents,
+                        "reason": apr.reason,
+                    },
+                    headers=rl_headers,
+                )
+
     result = await post_transfer(
         session=session,
         source_account_id=payload.source_account_id,
@@ -255,7 +371,15 @@ async def create_transfer(
     )
 
     if not result.idempotent_replay:
-        # Enqueue asynchronous webhook event for clean non-simulation transfers
+        live_broker.publish(
+            "transfer.posted",
+            {
+                "journal_entry_id": result.journal_entry_id,
+                "reference": result.reference,
+                "amount_cents": result.amount_cents,
+            },
+        )
+        # Enqueue webhook event for clean non-simulation transfers
         if payload.entry_type in {"TRANSFER", "SETTLEMENT"} and payload.amount_cents >= 100_00:
             await dispatch_event(
                 session=session,
@@ -471,7 +595,7 @@ async def manual_dispatch_webhook(
             "sample_amount_cents": 125_000,
         },
         endpoint_id=payload.endpoint_id,
-        process_immediately=True,
+        process_immediately=not payload.async_mode,
     )
     return {
         "dispatched_count": len(deliveries),

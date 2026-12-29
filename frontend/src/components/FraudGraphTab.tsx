@@ -4,31 +4,40 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  Download,
   Loader2,
+  Lock,
   PlusCircle,
   RefreshCw,
   ShieldAlert,
+  SlidersHorizontal,
+  Unlock,
 } from "lucide-react";
-import { apiFetch, type FraudGraphResponse, type FraudNode } from "@/lib/api";
+import { API_BASE, type ActorRole, apiFetch, type FraudGraphResponse, type FraudNode, type FraudRuleConfig } from "@/lib/api";
 import { type DisplayCurrency, formatMoneyFromCents, humanizeLabel } from "@/lib/format";
 import { HatchedProgressBar } from "@/components/MicroCharts";
 
 interface FraudGraphTabProps {
   currency: DisplayCurrency;
   fxRate: number;
+  role: ActorRole;
   onRefreshAll: () => Promise<void>;
+  onNotify?: (tone: "success" | "error" | "info", message: string) => void;
 }
 
 function shortNodeLabel(id: string): string {
   return id.replace("ACC-", "");
 }
 
-export default function FraudGraphTab({ currency, fxRate, onRefreshAll }: FraudGraphTabProps) {
+export default function FraudGraphTab({ currency, fxRate, role, onRefreshAll, onNotify }: FraudGraphTabProps) {
   const [graph, setGraph] = useState<FraudGraphResponse | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [injecting, setInjecting] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [ruleDraft, setRuleDraft] = useState<FraudRuleConfig | null>(null);
+  const [savingRules, setSavingRules] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadGraph = useCallback(async () => {
@@ -36,6 +45,7 @@ export default function FraudGraphTab({ currency, fxRate, onRefreshAll }: FraudG
     try {
       const res = await apiFetch<FraudGraphResponse>("/api/fraud/graph");
       setGraph(res);
+      if (res.rules) setRuleDraft(res.rules);
       setSelectedId((prev) => {
         if (prev && res.nodes.some((n) => n.id === prev)) return prev;
         const top = [...res.nodes].sort((a, b) => b.risk_score - a.risk_score)[0];
@@ -47,6 +57,52 @@ export default function FraudGraphTab({ currency, fxRate, onRefreshAll }: FraudG
       setLoading(false);
     }
   }, []);
+
+  const handleToggleFreeze = async (node: FraudNode) => {
+    try {
+      if (node.is_frozen) {
+        await apiFetch(`/api/accounts/${node.id}/unfreeze`, { method: "POST" });
+        onNotify?.("success", `Unfroze ${node.id}.`);
+      } else {
+        await apiFetch(`/api/accounts/${node.id}/freeze`, {
+          method: "POST",
+          body: JSON.stringify({ reason: `Fraud topology freeze by ${role}` }),
+        });
+        onNotify?.("info", `Froze ${node.id}. Transfers blocked (HTTP 423).`);
+      }
+      await Promise.all([loadGraph(), onRefreshAll()]);
+    } catch (e) {
+      onNotify?.("error", e instanceof Error ? e.message : "Switch role to Risk Analyst or Approver to freeze.");
+    }
+  };
+
+  const handleUpdateCase = async (alertId: string, status: string) => {
+    try {
+      await apiFetch(`/api/fraud/cases/${alertId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status, notes: `Updated to ${status} by ${role}` }),
+      });
+      onNotify?.("success", `Case ${alertId} set to ${humanizeLabel(status)}.`);
+      await Promise.all([loadGraph(), onRefreshAll()]);
+    } catch (e) {
+      onNotify?.("error", e instanceof Error ? e.message : "Switch role to Risk Analyst or Approver to triage cases.");
+    }
+  };
+
+  const handleSaveRules = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ruleDraft) return;
+    setSavingRules(true);
+    try {
+      await apiFetch("/api/fraud/rules", { method: "PUT", body: JSON.stringify(ruleDraft) });
+      onNotify?.("success", "Fraud detection thresholds saved and graph rescanned.");
+      await Promise.all([loadGraph(), onRefreshAll()]);
+    } catch (err) {
+      onNotify?.("error", err instanceof Error ? err.message : "Switch role to Risk Analyst or Approver.");
+    } finally {
+      setSavingRules(false);
+    }
+  };
 
   useEffect(() => {
     loadGraph();
@@ -139,20 +195,52 @@ export default function FraudGraphTab({ currency, fxRate, onRefreshAll }: FraudG
                 {graph.summary.total_nodes} monitored accounts, {graph.summary.total_edges} edges. Select any node to inspect centrality.
               </p>
             </div>
-            <button
-              type="button"
-              disabled={injecting}
-              onClick={handleInjectRing}
-              className="btn-primary inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 px-3.5 py-1.5 text-[12px] font-medium"
-            >
-              {injecting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <PlusCircle className="h-3.5 w-3.5" strokeWidth={1.8} />
-              )}
-              {injecting ? "Injecting…" : "Inject circular ring"}
-            </button>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setRulesOpen((v) => !v)}
+                className="btn-secondary inline-flex min-h-[38px] items-center gap-1.5 px-3 text-[12px] font-medium"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                Rules
+              </button>
+              <button
+                type="button"
+                disabled={injecting}
+                onClick={handleInjectRing}
+                className="btn-primary inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 px-3.5 py-1.5 text-[12px] font-medium"
+              >
+                {injecting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <PlusCircle className="h-3.5 w-3.5" strokeWidth={1.8} />
+                )}
+                {injecting ? "Injecting…" : "Inject circular ring"}
+              </button>
+            </div>
           </div>
+
+          {rulesOpen && ruleDraft && (
+            <form onSubmit={handleSaveRules} className="grid grid-cols-2 gap-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-well)] px-6 py-3 text-[11.5px] sm:grid-cols-4">
+              <label className="space-y-0.5">
+                <span className="text-[var(--text-muted)]">Smurf min ($)</span>
+                <input type="number" value={Math.round(ruleDraft.smurf_min_cents / 100)} onChange={(e) => setRuleDraft({ ...ruleDraft, smurf_min_cents: Number(e.target.value) * 100 })} className="h-8 w-full rounded-[6px] border border-[var(--border-subtle)] bg-white px-2 tabular-nums" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[var(--text-muted)]">Smurf max ($)</span>
+                <input type="number" value={Math.round(ruleDraft.smurf_max_cents / 100)} onChange={(e) => setRuleDraft({ ...ruleDraft, smurf_max_cents: Number(e.target.value) * 100 })} className="h-8 w-full rounded-[6px] border border-[var(--border-subtle)] bg-white px-2 tabular-nums" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[var(--text-muted)]">Auto-hold score</span>
+                <input type="number" min={20} max={100} value={ruleDraft.auto_hold_score} onChange={(e) => setRuleDraft({ ...ruleDraft, auto_hold_score: Number(e.target.value) })} className="h-8 w-full rounded-[6px] border border-[var(--border-subtle)] bg-white px-2 tabular-nums" />
+              </label>
+              <div className="flex items-end">
+                <button type="submit" disabled={savingRules} className="btn-primary h-8 w-full text-[11.5px] font-medium">
+                  {savingRules ? "Saving…" : "Save & rescan"}
+                </button>
+              </div>
+            </form>
+          )}
 
           <div className="relative flex-1 bg-[#FAFBFD] px-3 py-2">
             <svg
@@ -189,11 +277,18 @@ export default function FraudGraphTab({ currency, fxRate, onRefreshAll }: FraudG
                 Shared-device mule hub
               </text>
 
-              {/* Directed Edges */}
+              {/* Directed Curved Quadratic Bezier Edges (bidirectional flows stay legible) */}
               {graph.edges.map((edge) => {
                 const s = nodeMap.get(edge.source);
                 const t = nodeMap.get(edge.target);
                 if (!s || !t) return null;
+                const dx = t.x - s.x;
+                const dy = t.y - s.y;
+                const len = Math.hypot(dx, dy) || 1;
+                const bend = edge.is_cycle ? 14 : 9;
+                const cx = (s.x + t.x) / 2 - (dy / len) * bend;
+                const cy = (s.y + t.y) / 2 + (dx / len) * bend;
+                const dPath = `M ${s.x} ${s.y} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${t.x} ${t.y}`;
                 const isDimmed = focusId && edge.source !== focusId && edge.target !== focusId;
                 const stroke = edge.is_cycle
                   ? "#BE123C"
@@ -206,12 +301,10 @@ export default function FraudGraphTab({ currency, fxRate, onRefreshAll }: FraudG
                   ? "url(#arrow-warn)"
                   : "url(#arrow-normal)";
                 return (
-                  <line
+                  <path
                     key={`${edge.source}-${edge.target}`}
-                    x1={s.x}
-                    y1={s.y}
-                    x2={t.x}
-                    y2={t.y}
+                    d={dPath}
+                    fill="none"
                     stroke={stroke}
                     strokeWidth={edge.is_cycle ? 2.2 : edge.is_smurf || edge.is_mule ? 1.8 : 1.15}
                     strokeDasharray={edge.is_smurf ? "5 3" : undefined}
@@ -268,6 +361,10 @@ export default function FraudGraphTab({ currency, fxRate, onRefreshAll }: FraudG
                       fontSize="10"
                       fontWeight="500"
                       fill="#334155"
+                      stroke="#FAFBFD"
+                      strokeWidth="3.5"
+                      strokeLinejoin="round"
+                      paintOrder="stroke"
                     >
                       {shortNodeLabel(node.id)}
                     </text>
@@ -450,6 +547,24 @@ export default function FraudGraphTab({ currency, fxRate, onRefreshAll }: FraudG
                     </div>
                   )}
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handleToggleFreeze(selectedNode)}
+                  className="btn-secondary inline-flex h-9 w-full items-center justify-center gap-1.5 text-[12px] font-medium"
+                >
+                  {selectedNode.is_frozen ? (
+                    <>
+                      <Unlock className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                      Unfreeze account
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="h-3.5 w-3.5 text-[var(--status-danger)]" />
+                      Freeze account (HTTP 423)
+                    </>
+                  )}
+                </button>
               </div>
             ) : (
               <p className="text-[13px] text-[var(--text-muted)]">
@@ -496,7 +611,9 @@ export default function FraudGraphTab({ currency, fxRate, onRefreshAll }: FraudG
                 <th className="px-3 py-3">Pattern</th>
                 <th className="px-3 py-3">Evidence summary</th>
                 <th className="px-3 py-3 text-right">Exposure</th>
-                <th className="px-6 py-3 text-right">Risk score</th>
+                <th className="px-3 py-3 text-right">Score</th>
+                <th className="px-3 py-3">Status</th>
+                <th className="px-6 py-3 text-right">SAR</th>
               </tr>
             </thead>
             <tbody key={`${graph.alerts.length}-${currency}`} className="panel-enter divide-y divide-[var(--border-subtle)]">
@@ -521,14 +638,38 @@ export default function FraudGraphTab({ currency, fxRate, onRefreshAll }: FraudG
                       {humanizeLabel(alert.pattern_type)}
                     </span>
                   </td>
-                  <td className="max-w-[380px] px-3 py-3 text-[12.5px] text-[var(--text-secondary)]">
+                  <td className="max-w-[300px] px-3 py-3 text-[12px] text-[var(--text-secondary)]">
                     {alert.evidence_summary}
                   </td>
                   <td className="px-3 py-3 text-right text-[13px] font-medium tabular-nums text-[var(--text-primary)]">
                     {formatMoneyFromCents(alert.total_exposure_cents, currency, fxRate)}
                   </td>
-                  <td className="px-6 py-3 text-right text-[13px] font-medium tabular-nums text-[var(--status-danger)]">
+                  <td className="px-3 py-3 text-right text-[13px] font-medium tabular-nums text-[var(--status-danger)]">
                     {alert.risk_score.toFixed(1)}
+                  </td>
+                  <td className="px-3 py-3">
+                    <select
+                      value={alert.status}
+                      onChange={(e) => void handleUpdateCase(alert.id, e.target.value)}
+                      aria-label={`Triage status for ${alert.id}`}
+                      className="h-7 rounded-[6px] border border-[var(--border-subtle)] bg-white px-2 text-[11.5px] font-medium"
+                    >
+                      <option value="OPEN">Open</option>
+                      <option value="INVESTIGATING">Investigating</option>
+                      <option value="DISMISSED">Dismissed</option>
+                      <option value="FROZEN">Frozen</option>
+                      <option value="SAR_FILED">SAR Filed</option>
+                    </select>
+                  </td>
+                  <td className="px-6 py-3 text-right">
+                    <a
+                      href={`${API_BASE}/api/fraud/cases/${encodeURIComponent(alert.id)}/sar?fmt=md`}
+                      download={`SAR-${alert.id}.md`}
+                      className="btn-secondary inline-flex h-7 items-center gap-1 px-2 text-[11px] font-medium"
+                    >
+                      <Download className="h-3 w-3" />
+                      .md
+                    </a>
                   </td>
                 </tr>
               ))}
